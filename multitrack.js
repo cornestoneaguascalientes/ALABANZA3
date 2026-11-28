@@ -132,15 +132,26 @@
   }
 
   // ---------- Carga (caché primero, red después) ----------
-  async function getBytes(url, stats) {
-    if ('caches' in window) {
+  /** Quita ESA copia de todos los cachés de audio (si estaba dañada, la próxima vez se baja de nuevo) */
+  async function dropCached(url) {
+    try {
+      if (!('caches' in window)) return;
+      for (const n of await caches.keys()) if (n.indexOf(CONFIG.CACHE_PREFIX) === 0) { const c = await caches.open(n); await c.delete(url); }
+    } catch (e) { /* noop */ }
+  }
+
+  async function getBytes(url, stats, skipCache) {
+    if (!skipCache && 'caches' in window) {
       const hit = await caches.match(url);
       if (hit) { if (stats) stats.saved++; return hit.arrayBuffer(); }
     }
-    const r = await fetch(url, { mode: 'cors' });
+    const r = await fetch(url, { mode: 'cors', cache: skipCache ? 'reload' : 'default' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (/text\/html|application\/json|text\/plain/i.test(r.headers.get('content-type') || '')) throw new Error('el servidor devolvió una página en lugar del audio (¿archivo no disponible?)');
     if (stats) stats.net++;
-    return r.arrayBuffer();
+    const ab = await r.arrayBuffer();
+    if (ab.byteLength < 2048) throw new Error('el archivo llegó vacío o incompleto');
+    return ab;
   }
 
   const decode = (ab) => new Promise((res, rej) => {
@@ -155,7 +166,7 @@
   let inflight = null;              // precarga en curso: { key, promise }
   let preloadToken = 0, preloadOn = true, currentKey = '';
 
-  const keyOf = (info, semis) => info.id + '|' + semis;
+  const keyOf = (info, semis) => info.id + '|' + semis + '|' + (info.skip || []).map((x) => String(x).trim().toLowerCase()).sort().join(',');   // cambiar las pistas elegidas = otra versión preparada
   const semisFor = (info, adj) => clamp((info.tone && info.key ? Music.semitonesBetween(info.key, info.tone) : 0) + (adj || 0), -MAX_SHIFT, MAX_SHIFT);
   const isCoarse = () => { try { return !!(window.matchMedia && matchMedia('(pointer: coarse)').matches); } catch (e) { return false; } };
   const concurrency = () => (isCoarse() ? 1 : 3);
@@ -175,7 +186,7 @@
   }
 
   /** Lee/descarga, decodifica y (si hace falta) cambia el tono de todas las pistas de una canción. No toca la reproducción. */
-  async function prepareSong(info, semis, cancelled, onStatus, forceResolve) {
+  async function prepareSong(info, semis, cancelled, onStatus, forceResolve, lowMem) {
     const t0 = performance.now();
     let trs = info.tracks;
     if (info.item && (forceResolve || !trs)) {       // forma corta: se lee la lista de pistas del item
@@ -188,10 +199,24 @@
     const bufs = {};
     const stats = { net: 0, saved: 0, shifted: 0 };   // de dónde salió cada pista y a cuántas se les cambió el tono
     let shiftFailed = false, done = 0, failed = null;
-    await mapPool(trs, concurrency(), async (t) => {   // en la computadora se decodifican varias a la vez
+    // Lee y decodifica una pista. Si falla (copia guardada dañada, descarga cortada…), se descarta esa copia y se baja de nuevo UNA vez.
+    const readTrack = async (t) => {
+      let ab = await getBytes(t.url, stats);
+      try { return await decode(ab); } catch (e1) {
+        await dropCached(t.url);
+        ab = await getBytes(t.url, stats, true);
+        try { return await decode(ab); } catch (e2) {
+          console.error('No se pudo decodificar', t.name, e2);
+          throw new Error('no se pudo leer el audio de "' + t.name + '" (' + ((e2 && e2.message) || 'formato no válido') + '; si pasa seguido, falta memoria: prueba con menos pistas)');
+        }
+      }
+    };
+    // Con cambio de tono se procesan menos pistas a la vez (cada una ocupa su original y su copia con otro tono); con poca memoria, de una en una
+    const limit = lowMem ? 1 : (semis ? Math.min(2, concurrency()) : concurrency());
+    await mapPool(trs, limit, async (t) => {
       if (failed || cancelled()) return;
       try {
-        let buf = await decode(await getBytes(t.url, stats));
+        let buf = await readTrack(t);
         if (failed || cancelled()) return;
         if (semis && t.shift) {
           if (window.PitchShift) {
@@ -226,6 +251,8 @@
     const key = keyOf(info, semis);
     const sameInflight = !!inflight && inflight.key === key;   // si ya se está precargando esta, se espera en vez de empezar de nuevo
     if (!sameInflight) cancelPreload();
+    // Antes de preparar la nueva versión se libera la anterior de la MISMA canción (otro tono): tener las dos a la vez es lo que se quedaba sin memoria
+    [...cache.keys()].forEach((k) => { if (k !== key && !(inflight && inflight.key === k) && k.split('|')[0] === String(info.id)) cache.delete(k); });
     ready = false; buffers = {}; duration = 0; offset = 0; song = info; tracks = info.tracks || [];
     ensureGraph();
     buildChannels();
@@ -240,15 +267,29 @@
       p = cache.get(key);
     }
     if (!p) {
+      const resolveAgain = !(keepAdjust && info.tracks);
       try {
-        p = await prepareSong(info, semis, () => token !== loadToken, (t) => { if (token === loadToken) status(t); }, !(keepAdjust && info.tracks));
+        p = await prepareSong(info, semis, () => token !== loadToken, (t) => { if (token === loadToken) status(t); }, resolveAgain);
       } catch (e) {
-        if (token === loadToken) {
-          status('No se pudo cargar: ' + reason(e), true);
-          toast('No se pudo cargar la secuencia: ' + reason(e), 'error');
-          renderAll();
+        if (token !== loadToken) return false;
+        let err = e;
+        if (/decod|leer el audio|memory|memoria/i.test(String(e && e.message))) {     // falla de lectura o de memoria: un reintento liberando todo y de una pista a la vez
+          status('Reintentando con menos memoria…');
+          cache.clear();
+          await new Promise((r) => setTimeout(r, 300));
+          try {
+            p = await prepareSong(info, semis, () => token !== loadToken, (t) => { if (token === loadToken) status(t + ' (modo ahorro de memoria)'); }, resolveAgain, true);
+            err = null;
+          } catch (e2) { err = e2; }
         }
-        return false;
+        if (err) {
+          if (token === loadToken) {
+            status('No se pudo cargar: ' + reason(err), true);
+            toast('No se pudo cargar la secuencia: ' + reason(err), 'error');
+            renderAll();
+          }
+          return false;
+        }
       }
       if (!p || token !== loadToken) return false;
       cache.set(key, p);
@@ -408,6 +449,25 @@
     applyMix(); savePrefs();
   }
 
+  // ---------- Pistas elegidas para cada servicio (fecha + canción), guardadas en este dispositivo ----------
+  const SVC_KEY = 'alabanza.multi.servicio';
+  const norm = (n) => String(n || '').trim().toLowerCase();
+  const svcKey = (date, id) => (date || 'sin-fecha') + '|' + id;
+  function readSvc() { try { return JSON.parse(localStorage.getItem(SVC_KEY)) || {}; } catch (e) { return {}; } }
+  function writeSvc(o) { try { localStorage.setItem(SVC_KEY, JSON.stringify(o)); } catch (e) { /* noop */ } }
+  const hasSvc = (date, id) => !!readSvc()[svcKey(date, id)];
+  /** Pistas que NO se cargan: lo elegido para ese servicio; si no hay nada elegido, lo de la ficha de la canción */
+  function offFor(date, id, base) { const v = readSvc()[svcKey(date, id)]; return v && Array.isArray(v.off) ? v.off : (base || []); }
+  /** Datos de una canción para la lista, ya con las pistas de ese servicio aplicadas */
+  function entryFor(date, s, c, tone) {
+    const off = offFor(date, s.id, c.skip), offSet = new Set(off.map(norm));
+    return {
+      id: s.id, title: s.title, item: c.item, key: c.key || s.originalKey, tone: tone || '',
+      tracks: c.tracks ? c.tracks.filter((t) => !offSet.has(norm(t.name))) : null,   // catálogo con lista manual: se filtra por nombre
+      allTracks: c.tracks || null, skip: off, baseSkip: c.skip || [], custom: hasSvc(date, s.id)
+    };
+  }
+
   // ---------- Catálogo y canciones del setlist ----------
   /** Acepta { tracks: [{name,url,out}] }, un arreglo directo, o el formato anterior { click, guide, pads, seq } */
   function normTracks(entry) {
@@ -459,10 +519,12 @@
       .filter((n) => !skipSet.has(stripExt(n).toLowerCase()) && !skipSet.has(n.toLowerCase()))
       .map((n) => ({
         name: stripExt(n.split('/').pop()),
+        full: stripExt(n).toLowerCase(),
         url: CONFIG.ARCHIVE_BASE + encodeURIComponent(item) + '/' + n.split('/').map(encodeURIComponent).join('/')
       }))
       .sort((a, b) => (LEFT_RE.test(b.name) - LEFT_RE.test(a.name)) || natural(a.name, b.name)); // click y guía primero
     const tracks = normTracks(list);
+    tracks.forEach((t, i) => { t.file = list[i] ? list[i].full : norm(t.name); });
     if (!tracks.length) throw new Error('el item no tiene pistas de audio');
     return tracks;
   }
@@ -514,7 +576,7 @@
       Database.getSetlistEntries(date).forEach((e) => {
         const s = Database.getSongById(e.songId);
         const c = s ? sequenceFor(s) : null;
-        if (c) out.push({ id: s.id, title: s.title, tracks: c.tracks, item: c.item, skip: c.skip, key: c.key || s.originalKey, tone: e.toneForService || '' });
+        if (c) out.push(entryFor(date, s, c, e.toneForService));
       });
     }
     return out;
@@ -532,7 +594,7 @@
       list = [...ids].map((id) => {
         const s = ready ? Database.getSongById(id) : null;
         const c = (s ? sequenceFor(s) : null) || catalog[id];
-        return { id: Number(id), title: s ? s.title : 'Canción ' + id, tracks: c.tracks, item: c.item, skip: c.skip, key: c.key || (s ? s.originalKey : ''), tone: '' };
+        return entryFor(currentDate(), { id: Number(id), title: s ? s.title : 'Canción ' + id, originalKey: s ? s.originalKey : '' }, c, '');
       }).sort((a, b) => a.title.localeCompare(b.title));
     }
     lastList = {};
@@ -557,6 +619,14 @@
     if (!b) return;
     const p = downloadPlan();
     b.disabled = downloading;
+    const plan = $('mt-plan');
+    if (plan) {
+      const custom = p.songs.filter((s) => s.custom).length;
+      plan.textContent = p.kind === 'none' ? '' :
+        (p.kind === 'setlist' ? p.songs.length + (p.songs.length === 1 ? ' canción' : ' canciones') : '1 canción') + ' · ' +
+        (custom ? custom + ' con pistas elegidas para este servicio' : 'pistas según la ficha de cada canción') +
+        '. Se guardan los archivos en su tono original; el tono del setlist se aplica al abrir la canción (también sin internet).';
+    }
     b.textContent = p.kind === 'setlist'
       ? 'Descargar setlist offline (' + p.songs.length + (p.songs.length === 1 ? ' canción)' : ' canciones)')
       : p.kind === 'song' ? 'Descargar esta canción offline' : 'Descargar offline (elige una canción)';
@@ -747,7 +817,7 @@
     const total = clamp(baseSemis + adjust, -MAX_SHIFT, MAX_SHIFT);
     if (!total) return 'Tono original (' + key + ')';
     const target = adjust === 0 && song.tone ? song.tone : Music.transposeNote(key, total, Music.useFlats(Music.pitchClass(key) + total));
-    return key + ' → ' + target + ' (' + (total > 0 ? '+' : '') + total + ')';
+    return key + ' → ' + target + ' (' + (total > 0 ? '+' : '') + total + (Math.abs(total) === 1 ? ' semitono' : ' semitonos') + ')';
   }
 
   function renderPitch() {
@@ -755,6 +825,80 @@
     if (!row) return;
     row.hidden = !song;
     $('mt-pitch').textContent = toneLabel();
+    renderToneSave();
+  }
+
+  /** El tono que dejaste con los botones es solo para ahora. Este botón lo guarda en el setlist de ese día (solo administrador) */
+  function toneEntry() {
+    const date = currentDate();
+    if (!song || !date || !window.Database || !Database.getSetlistEntries) return null;
+    return Database.getSetlistEntries(date).find((x) => Number(x.songId) === Number(song.id)) || null;
+  }
+  function renderToneSave() {
+    const b = $('mt-pitch-save');
+    if (!b) return;
+    const admin = !!(window.Database && Database.isAdminMode && Database.isAdminMode());
+    b.hidden = !(admin && song && adjust !== 0 && toneEntry());
+    if (!b.hidden) b.textContent = 'Guardar este tono en el setlist del ' + currentDate();
+  }
+  async function saveToneToSetlist() {
+    const date = currentDate(), e = toneEntry();
+    if (!song || !date || !e) { toast('Esta canción no está en el setlist de ese día', 'error'); return; }
+    const key = song.key || 'C', total = clamp(baseSemis + adjust, -MAX_SHIFT, MAX_SHIFT);
+    const target = Music.canonicalKey(Music.transposeNote(key, total, Music.useFlats(Music.pitchClass(key) + total)));
+    if (!confirm('¿Guardar el tono ' + target + ' para «' + song.title + '» en el setlist del ' + date + '?')) return;
+    const entries = Database.getSetlistEntries(date);
+    entries.find((x) => Number(x.songId) === Number(song.id)).toneForService = target;
+    try {
+      await Database.saveSetlist(date, entries);
+      song.tone = target; baseSemis = Music.semitonesBetween(key, target); adjust = 0;
+      renderPitch();
+      toast('Tono ' + target + ' guardado en el setlist');
+    } catch (err) { toast('No se pudo guardar: ' + ((err && err.message) || 'error'), 'error'); }
+  }
+
+  // ---------- Pistas de este servicio ----------
+  /** Ventana para elegir qué pistas se cargan y se descargan en la fecha del setlist (se guarda en este dispositivo) */
+  async function openTracksDialog() {
+    if (!song) { toast('Primero elige una canción', 'error'); return; }
+    const info = lastList[song.id] || song, date = currentDate();
+    let rows;
+    try {
+      rows = info.item
+        ? (await resolveItem(info.item, [])).map((t) => ({ k: t.file, name: t.name }))
+        : (info.allTracks || info.tracks || []).map((t) => ({ k: norm(t.name), name: t.name }));
+    } catch (e) { toast('No se pudo leer la lista de pistas: ' + reason(e), 'error'); return; }
+    const off = new Set(offFor(date, song.id, info.baseSkip || info.skip).map(norm));
+    const dlg = document.createElement('dialog');
+    dlg.style.cssText = 'width:min(460px,94vw);border:1px solid var(--line-2);border-radius:14px;background:var(--s1);color:var(--fg);padding:16px';
+    dlg.innerHTML = '<h3 style="margin:0 0 4px">Pistas de este servicio</h3>' +
+      '<p class="hint" style="margin:0 0 10px">«' + esc(song.title) + '» · ' + (date ? 'setlist del ' + esc(date) : 'sin fecha elegida') + '. Lo que desmarques no se carga ni se descarga offline. Se guarda en este dispositivo para esta fecha.</p>' +
+      '<div id="mt-trk-list" style="display:flex;flex-direction:column;gap:6px;max-height:50vh;overflow:auto">' +
+      rows.map((r, i) => '<label class="mt-check" style="margin:0"><input type="checkbox" data-k="' + esc(r.k) + '"' + (off.has(r.k) ? '' : ' checked') + '> ' + esc(r.name) + '</label>').join('') + '</div>' +
+      '<p class="hint" id="mt-trk-msg" style="min-height:1.2em"></p>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">' +
+      '<button type="button" class="btn" id="mt-trk-reset">Usar las de la ficha</button><button type="button" class="btn" id="mt-trk-cancel">Cancelar</button><button type="button" class="btn" id="mt-trk-save" style="background:var(--white);color:var(--bg)">Guardar</button></div>';
+    document.body.appendChild(dlg);
+    const q = (id) => dlg.querySelector('#' + id);
+    const finish = async (offNow) => {
+      const all = readSvc(), k = svcKey(date, song.id);
+      if (offNow === null) delete all[k]; else all[k] = { off: offNow, at: Date.now() };
+      writeSvc(all);
+      dlg.close();
+      const id = song.id, wasPlaying = playing;
+      refreshSongs();
+      if (lastList[id]) { await load(lastList[id], true); if (wasPlaying) toast('Se recargó la canción con las pistas elegidas'); }
+      renderDownload();
+    };
+    q('mt-trk-cancel').onclick = () => dlg.close();
+    q('mt-trk-reset').onclick = () => finish(null);
+    q('mt-trk-save').onclick = () => {
+      const boxes = [].slice.call(dlg.querySelectorAll('input[data-k]'));
+      if (!boxes.some((b) => b.checked)) { q('mt-trk-msg').textContent = 'Deja al menos una pista marcada.'; return; }
+      finish(boxes.filter((b) => !b.checked).map((b) => b.dataset.k));
+    };
+    dlg.addEventListener('close', () => dlg.remove());
+    dlg.showModal();
   }
 
   /** Ajuste manual de ±1 semitono; espera un momento por si das varios toques y recarga una sola vez */
@@ -819,6 +963,20 @@
       if (lastList[id]) load(lastList[id]);
     });
     $('mt-download').addEventListener('click', downloadSetlist);
+    // Botones nuevos (se crean aquí para no tocar index.html)
+    const off = document.querySelector('#tool-multi .mt-offline');
+    if (off && !$('mt-tracks')) {
+      off.insertAdjacentHTML('afterbegin', '<button id="mt-tracks" class="btn btn-block" type="button" style="margin-bottom:10px">🎚 Pistas de este servicio…</button>');
+      const dl = $('mt-download');
+      dl.insertAdjacentHTML('afterend', '<p id="mt-plan" class="hint" style="margin-top:8px"></p>');
+      $('mt-tracks').addEventListener('click', openTracksDialog);
+    }
+    const prow = $('mt-pitch-row');
+    if (prow && !$('mt-pitch-save')) {
+      prow.insertAdjacentHTML('afterend', '<button id="mt-pitch-save" class="btn btn-block" type="button" style="margin-top:8px" hidden></button>');
+      $('mt-pitch-save').addEventListener('click', saveToneToSetlist);
+      window.addEventListener('admin:change', renderToneSave);
+    }
     const pc = $('mt-preload');
     if (pc) {
       pc.checked = preloadOn;
