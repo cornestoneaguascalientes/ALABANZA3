@@ -520,6 +520,43 @@
     }
     const note = (text, err) => { if (cfg.enabled) send({ t: 'n', text: String(text || ''), err: !!err }); };
 
+    // ---------- Media desde el celular: solo lo cargado en la pestaña Media de la app (no los archivos de la computadora) ----------
+    function sendMedia() {
+      const items = api.mediaList ? api.mediaList() : [];
+      if (isDirect()) {                                         // directo: con miniaturas, de 4 en 4
+        send({ t: 'media', reset: 1, total: items.length });
+        for (let i = 0; i < items.length; i += 4) send({ t: 'media', items: items.slice(i, i + 4).map((x) => ({ id: x.id, name: clip(x.name, 40), kind: x.kind, thumb: x.thumb || '' })) });
+        return;
+      }
+      let list = items.slice(0, 30).map((x) => ({ id: x.id, name: clip(x.name, 22), kind: x.kind }));      // por ntfy: solo nombres (cabe en ~4 KB)
+      const msg = { t: 'media', reset: 1, total: items.length, items: list, nothumb: 1 };
+      while (list.length && byteLen(JSON.stringify(msg)) > 3700) { list = list.slice(0, Math.max(0, list.length - 3)); msg.items = list; }
+      send(msg);
+    }
+    const ups = {};
+    /** Foto del celular, en pedazos (solo por conexión directa). Se guarda en Media y, si se pidió, se proyecta */
+    function mediaUp(m) {
+      if (!isDirect()) { note('Para subir fotos hace falta la conexión directa ⚡', true); return; }
+      const u = String(m.u || '').slice(0, 24);
+      if (!u || !(m.total > 0 && m.total <= 1200)) return;
+      if (m.i === 0) { for (const k in ups) delete ups[k]; ups[u] = { name: clip(m.n, 60) || 'Foto del celular', mime: /^image\//.test(m.mime) ? m.mime : 'image/jpeg', total: m.total, parts: [], size: 0, show: !!m.show }; }
+      const t = ups[u];
+      if (!t || typeof m.d !== 'string' || m.i !== t.parts.length) { delete ups[u]; return; }
+      t.parts.push(m.d); t.size += m.d.length;
+      if (t.size > 18000000) { delete ups[u]; note('La foto es demasiado grande', true); return; }
+      if (t.parts.length < t.total) return;
+      delete ups[u];
+      try {
+        const bytes = t.parts.map((p) => { const bin = atob(p), a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return a; });
+        Promise.resolve(api.mediaAdd(new Blob(bytes, { type: t.mime }), t.name, t.mime)).then((rec) => {
+          if (!rec) { note('No se pudo guardar la foto', true); return; }
+          note('Foto guardada en Media ✓');
+          if (t.show && api.mediaShow) { api.mediaShow(rec.id); push(true); }
+          sendMedia();
+        }).catch(() => note('No se pudo guardar la foto', true));
+      } catch (e) { note('No se pudo leer la foto', true); }
+    }
+
     /** raw: mensaje de ntfy (llega por el respaldo). Si viene del canal directo, raw es null. */
     function onCmd(m, raw) {
       if (!m || m.t !== 'c' || !cfg.enabled) return;
@@ -547,6 +584,9 @@
           case 'stage': C.setStageMsg(clip(m.text, 200)); break;
           case 'bible': { const r = api.bible(String(m.q || ''), m.mode === 'project' ? 'project' : 'stage'); if (r && r.error) note(r.error, true); else push(true); break; }
           case 'bibleMore': api.bibleMore(); break;
+          case 'media.list': sendMedia(); break;
+          case 'media.show': { const r = api.mediaShow ? api.mediaShow(String(m.id || '').slice(0, 80)) : null; if (r && r.error) note(r.error, true); else push(true); break; }
+          case 'media.up': mediaUp(m); break;
           default: break;
         }
       } catch (e) { note('Error en la computadora: ' + (e && e.message), true); }
