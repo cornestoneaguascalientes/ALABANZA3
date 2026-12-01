@@ -463,7 +463,7 @@
       dim.style.opacity = eff.dim;
       bgWrap.style.filter = eff.blur > 0 ? 'blur(' + eff.blur + 'px)' : '';
       bgWrap.style.transform = eff.blur > 0 ? 'scale(1.06)' : '';
-      const key = [eff.mediaId || '', eff.preset || '', eff.accent || '', eff.color, eff.fit || 'cover', eff.loop ? 1 : 0, eff.fg ? (state && state.showN) : ''].join('|');
+      const key = [eff.mediaId || '', eff.preset || '', eff.accent || '', eff.color, eff.fit || 'cover', eff.loop ? 1 : 0, eff.mute ? 1 : 0, eff.fg ? (state && state.showN) : ''].join('|');
       if (key === bgKey) return;
       bgKey = key;
       const tok = ++bgTok;
@@ -483,7 +483,8 @@
           const v = document.createElement('video');
           v.src = m.url;
           v.loop = eff.fg ? !!eff.loop : true;           // los fondos siempre en bucle; un video de anuncio solo si se pidió
-          v.muted = muted || !eff.fg;                     // los fondos no llevan audio
+          v.muted = muted || !eff.fg || !!eff.mute;       // los fondos no llevan audio (ni el video que va con la secuencia: el audio es la secuencia)
+          v.dataset.mid = eff.mediaId;
           v.playsInline = true;
           v.style.objectFit = fit;
           v.autoplay = true;
@@ -538,7 +539,24 @@
       seq = Sound.schedule(cd.endAt, (set.cdVolume == null ? 70 : set.cdVolume) / 100, set.cdPad);
       seqKey = seq ? cd.endAt : null;
     }
-    function tickAll() { soundSync(); tickCountdown(); }
+    /** Video de la secuencia: se mantiene al segundo que marca el estado (se corrige solo si se desfasa > 0.3 s) */
+    function syncVideo() {
+      const vs = state && state.vsync;
+      if (!vs || mode !== 'pantalla') return;
+      const v = bgLayers[bgAct].querySelector('video');
+      if (!v || v.dataset.mid !== vs.m) return;
+      const target = Math.max(0, vs.pos + (vs.playing ? (Date.now() - vs.ts) / 1000 : 0));
+      try {
+        if (vs.playing) {
+          if (Math.abs(v.currentTime - target) > 0.3) v.currentTime = target;
+          if (v.paused) v.play().catch(() => {});
+        } else {
+          if (!v.paused) v.pause();
+          if (Math.abs(v.currentTime - target) > 0.04) v.currentTime = target;
+        }
+      } catch (e) { /* noop */ }
+    }
+    function tickAll() { soundSync(); tickCountdown(); syncVideo(); }
 
     let cdSec = -1;
     function tickCountdown() {
@@ -582,11 +600,12 @@
         renderText(visible ? slide : null, set);
         return;
       }
-      applyBg(effectiveBg(set.bg, slide));
-      const visible = slide && !f.black && !f.logo && !f.clear && slide.kind !== 'media' && slide.kind !== 'countdown';
+      const vs = st.vsync || null;                       // video con la secuencia: reemplaza letra y fondo
+      applyBg(vs ? { mediaId: vs.m, color: '#000000', dim: 0, blur: 0, loop: false, fg: true, mute: true, fit: vs.fit || 'contain' } : effectiveBg(set.bg, slide));
+      const visible = !vs && slide && !f.black && !f.logo && !f.clear && slide.kind !== 'media' && slide.kind !== 'countdown';
       renderText(visible ? slide : null, set);
       applyLogo(set);
-      logo.classList.toggle('on', !!f.logo && !f.black);
+      logo.classList.toggle('on', !!f.logo && !f.black && !vs);
       black.classList.toggle('on', !!f.black);
       tickAll();
     }
