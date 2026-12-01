@@ -89,6 +89,10 @@
     .bpmrow { display: grid; grid-template-columns: 1fr 1fr 1.4fr 1fr 1fr; gap: 6px; margin-top: 8px; align-items: center; }
     .bpmrow .bv { text-align: center; font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; }
     .stagebox { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--green); border-radius: 12px; }
+    .mgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+    .mtile { position: relative; aspect-ratio: 16 / 9; border-radius: 8px; border: 1px solid #555; background: #222 center / cover no-repeat; color: #fff; font-size: 11px; overflow: hidden; padding: 0; text-align: left; }
+    .mtile span { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,.62); padding: 2px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mtile i { position: absolute; top: 4px; right: 6px; font-style: normal; }
   </style>
 </head>
 <body>
@@ -118,6 +122,7 @@
       <button class="tab" data-p="cuenta" type="button">Cuenta</button>
       <button class="tab" data-p="escenario" type="button">Escenario</button>
       <button class="tab" data-p="musica" type="button">Música</button>
+      <button class="tab" data-p="media" type="button">Media</button>
     </div>
 
     <div class="panel on" id="p-orden">
@@ -125,6 +130,15 @@
       <ul class="items" id="items"></ul>
       <h4 id="sl-h" hidden>Diapositivas del elemento</h4>
       <div class="chips" id="slides"></div>
+    </div>
+
+    <div class="panel" id="p-media">
+      <p class="help" style="margin-top:0">Toca una imagen o video para proyectarlo. Solo aparece lo que ya está cargado en la pestaña Media de la computadora.</p>
+      <div class="two"><button class="btn primary" id="md-up" type="button">📷 Subir foto</button><button class="btn" id="md-ref" type="button">↻ Actualizar</button></div>
+      <label class="help" style="display:block;margin:6px 0"><input type="checkbox" id="md-show" checked> Proyectar al terminar de subir</label>
+      <input id="md-file" type="file" accept="image/*" hidden>
+      <p class="help" id="md-info"></p>
+      <div class="mgrid" id="md-grid"></div>
     </div>
 
     <div class="panel" id="p-biblia">
@@ -257,11 +271,55 @@
     }
     function cmd(obj) { buzz(); return send(obj); }
 
+    // ---- media
+    var MD = [], mdTotal = 0, mdNoThumb = false;
+    function paintMedia() {
+      var g = $('md-grid');
+      g.innerHTML = MD.map(function (x) {
+        var nm = String(x.name || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+        return '<button type="button" class="mtile" data-id="' + String(x.id).replace(/"/g, '') + '"' + (x.thumb ? ' style="background-image:url(' + x.thumb + ')"' : '') + '>' + (x.kind === 'video' ? '<i>▶</i>' : '') + '<span>' + nm + '</span></button>';
+      }).join('');
+      $('md-info').textContent = MD.length ? (mdNoThumb ? 'Sin miniaturas (conexión por mensajes). Con la conexión directa ⚡ se ven las fotos.' : '') + (mdTotal > MD.length ? ' Mostrando ' + MD.length + ' de ' + mdTotal + '.' : '') : (mdTotal === 0 ? 'No hay nada cargado en Media todavía. Sube una foto.' : 'Cargando…');
+    }
+    function onMedia(m) {
+      if (m.reset) { MD = []; mdTotal = m.total || 0; mdNoThumb = !!m.nothumb; }
+      if (m.items) MD = MD.concat(m.items);
+      paintMedia();
+    }
+    function mdRefresh() { send({ a: 'media.list' }, { silent: true }); }
+    function shrinkImage(file) {
+      return createImageBitmap(file).then(function (bmp) {
+        var k = Math.min(1, 1920 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+        c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+        if (bmp.close) bmp.close();
+        return new Promise(function (res, rej) { c.toBlob(function (b) { b ? res(b) : rej(new Error('x')); }, 'image/jpeg', 0.86); });
+      });
+    }
+    function blobB64(blob) {
+      return new Promise(function (res, rej) { var r = new FileReader(); r.onload = function () { res(String(r.result).split(',')[1] || ''); }; r.onerror = rej; r.readAsDataURL(blob); });
+    }
+    function uploadPhoto(file) {
+      if (!isDirect()) { toast('Para subir fotos hace falta la conexión directa ⚡ (toca el aviso de conexión)', true); return; }
+      toast('Preparando foto…');
+      shrinkImage(file).then(blobB64).then(function (b64) {
+        var CH = 12000, total = Math.ceil(b64.length / CH), id = Math.random().toString(36).slice(2, 10), name = (file.name || 'Foto del celular').replace(/\.[^.]+$/, ''), show = $('md-show').checked ? 1 : 0, i = 0;
+        (function pump() {
+          for (var n = 0; n < 8 && i < total; n++, i++) {
+            if (!isDirect()) { toast('Se cortó la conexión directa', true); return; }
+            send({ a: 'media.up', u: id, n: name, mime: 'image/jpeg', i: i, total: total, d: b64.slice(i * CH, (i + 1) * CH), show: show });
+          }
+          if (i < total) setTimeout(pump, 10); else toast('Foto enviada…');
+        })();
+      }).catch(function () { toast('No se pudo leer esa foto. Prueba con JPG o PNG', true); });
+    }
+
     // ---- recibir
     function onMsg(m, raw) {
       if (!m) return;
       if (m.t === 'r') { onSignal(m, raw); return; }
       if (m.t === 'n') { toast(m.text, m.err); return; }
+      if (m.t === 'media') { onMedia(m); return; }
       if (m.t === 'm') { MS = m; mRecv = Date.now(); liveAt = Date.now(); paintMusic(); maybeDirect(); return; }
       if (m.t !== 's') return;
       S = m; recvAt = Date.now();
@@ -515,6 +573,10 @@
     $('b-cdgo').onclick = function () { cmd({ a: 'cdStart', min: Number($('cd-min').value) || 0, label: $('cd-label').value }); };
     $('b-cdstop').onclick = function () { cmd({ a: 'cdStop' }); };
     $('b-smgo').onclick = function () { var v = $('sm').value.trim(); if (v) cmd({ a: 'stage', text: v }); };
+    $('md-grid').onclick = function (e) { var b = e.target.closest('.mtile'); if (b) cmd({ a: 'media.show', id: b.getAttribute('data-id') }); };
+    $('md-ref').onclick = mdRefresh;
+    $('md-up').onclick = function () { $('md-file').click(); };
+    $('md-file').onchange = function (e) { var f = e.target.files[0]; e.target.value = ''; if (f) uploadPhoto(f); };
     $('b-smclr').onclick = function () { $('sm').value = ''; cmd({ a: 'stage', text: '' }); };
     [].forEach.call(document.querySelectorAll('#smq .btn'), function (b) { b.onclick = function () { cmd({ a: 'stage', text: b.textContent }); }; });
     $('tabs').addEventListener('click', function (e) {
@@ -522,6 +584,7 @@
       [].forEach.call(document.querySelectorAll('.tab'), function (x) { x.classList.toggle('on', x === b); });
       [].forEach.call(document.querySelectorAll('.panel'), function (x) { x.classList.toggle('on', x.id === 'p-' + b.dataset.p); });
       musicTab = b.dataset.p === 'musica';
+      if (b.dataset.p === 'media') mdRefresh();
       if (musicTab) send({ a: 'm.sync', m: 1 }, { silent: true });
     });
     $('redirect').onclick = function (e) {
