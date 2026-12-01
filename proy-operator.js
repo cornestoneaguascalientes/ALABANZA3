@@ -370,6 +370,19 @@
       C,
       bible: remoteBible,
       bibleMore: () => bibleMore(5),
+      // Media del celular: solo lo que ya está cargado en la pestaña Media (nunca los archivos de la computadora)
+      mediaList: () => ui.media.map((m) => ({ id: m.id, name: m.name, kind: m.kind, thumb: m.thumb || '' })),
+      mediaShow: (id) => {
+        const rec = ui.media.find((m) => m.id === id);
+        if (!rec) return { error: 'Ese archivo ya no está en Media' };
+        C.projectQuick(Items.media(rec));
+        return {};
+      },
+      mediaAdd: async (blob, name, mime) => {
+        const before = ui.media.length;
+        await addMedia([new File([blob], name, { type: mime })]);
+        return ui.media.length > before ? ui.media[0] : null;
+      },
       outputs: () => C.connected().length,
       staged: () => {
         if (!ui.staged || !ui.staged.slides[0]) return null;
@@ -939,10 +952,14 @@
           return s ? Items.song({ id: 'lib-' + s.id, source: 'library', title: s.title, key: s.originalKey, lyrics: s.lyrics }, songOpts()) : null;
         },
         toast,
-        mediaList: () => ui.media.filter((m) => m.kind !== 'video'),
-        mediaItem: (r) => Items.media(r)
+        mediaList: () => ui.media,
+        mediaItem: (r) => Items.media(r),
+        fxList: () => (P.Render.Fx && P.Render.Fx.list) || [],
+        saveRemote: (id, data) => Database.saveTimes(id, data),
+        loadRemote: () => Database.getTimes()
       });
       S.instance = sync;
+      try { Database.initialize().then(() => sync.pullRemote()).then((n) => { if (n) toast(n + ' canción(es) con tiempos traídos de Google Sheets'); }).catch(() => {}); } catch (e) { /* noop */ }
       sync.mount($('pj-seq-panel'));
       const btn = $('pj-seq-quick'), paintBtn = () => btn.classList.toggle('on', sync.isFollowing() || sync.isRecording());
       sync.onChange(paintBtn); paintBtn();
