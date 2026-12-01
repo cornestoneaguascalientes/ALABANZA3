@@ -396,13 +396,15 @@
       const draw = () => {
         const st = state || {};
         const f = st.flags || {};
-        el.badge.textContent = f.black ? 'PANTALLA NEGRA' : f.logo ? 'LOGO' : f.clear ? 'TEXTO LIMPIO' : '';
-        const s = st.slide;
-        el.lab.textContent = s ? (s.label + (s.part ? ' ' + s.part : '') + (st.itemTitle ? ' · ' + st.itemTitle : '')) : '';
+        const sg = st.stage || null;                      // letra propia de los músicos (más adelantada que la pantalla)
+        el.badge.textContent = f.black ? 'PANTALLA NEGRA' : sg ? '' : f.logo ? 'LOGO' : f.clear ? 'TEXTO LIMPIO' : '';
+        const s = sg ? sg.slide : st.slide;
+        const nx = sg ? sg.next : st.next;
+        el.lab.textContent = s ? (s.label + (s.part ? ' ' + s.part : '') + (st.itemTitle ? ' · ' + st.itemTitle : '')) : (sg && sg.name ? '♪ ' + sg.name : '');
         el.lab.style.borderColor = s ? s.color : 'transparent';
         el.body.innerHTML = s ? '<div class="pr-in"><div class="pr-vtext">' + lines(plain(s)) + '</div></div>' : '';
-        el.nbody.innerHTML = st.next ? '<div class="pr-in"><div class="pr-vtext">' + lines(plain(st.next)) + '</div></div>' : '';
-        el.nlab.style.visibility = st.next ? 'visible' : 'hidden';
+        el.nbody.innerHTML = nx ? '<div class="pr-in"><div class="pr-vtext">' + lines(plain(nx)) + '</div></div>' : '';
+        el.nlab.style.visibility = nx ? 'visible' : 'hidden';
         el.msg.textContent = st.stageMsg || '';
         el.msg.style.display = st.stageMsg ? 'block' : 'none';
         fit(el.body, (s && s.fontScale) || 1);
