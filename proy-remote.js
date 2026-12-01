@@ -399,13 +399,15 @@
         case 'met.bpm': if (root.Metronome) root.Metronome.setBPM(num(m.v, 40, 240)); return true;
         case 'met.tap': if (root.Metronome) root.Metronome.tapTempo(); return true;
         case 'met.vol': if (root.Metronome) root.Metronome.setVolume(num(m.v, 0, 100) / 100); return true;
-        case 'sq.follow': case 'sq.rec': case 'sq.save': case 'sq.cancel': case 'sq.clear': {
+        case 'sq.follow': case 'sq.rec': case 'sq.save': case 'sq.cancel': case 'sq.clear': case 'sq.jump': case 'sq.after': {
           const S = root.Proy && root.Proy.SeqSync && root.Proy.SeqSync.instance;
           if (!S) return true;
           if (a === 'sq.follow') S.setFollow(!!m.on);
           else if (a === 'sq.rec') S.startRec();
           else if (a === 'sq.save') S.stopRec(true);
           else if (a === 'sq.cancel') S.stopRec(false);
+          else if (a === 'sq.jump') S.jump(String(m.name || '').slice(0, 40));
+          else if (a === 'sq.after') S.jumpAfter(String(m.name || '').slice(0, 40));
           else S.clearMarks();
           return true;
         }
