@@ -539,9 +539,18 @@
       return {
         rev: ++C.rev, showN: C.showN, ts: Date.now(), slide, next: nextSlide, itemTitle: it ? it.title : '',
         position: C.cursor ? { item: C.cursor.item + 1, items: items.length, slide: C.cursor.slide + 1, slides: slidesOf(it).length } : null,
-        flags: Object.assign({}, C.flags), countdown: C.countdown, stageMsg: C.stageMsg,
+        flags: Object.assign({}, C.flags), countdown: C.countdown, stageMsg: C.stageMsg, stage: C.stage || null,
         settings: { text: C.settings.text, bg: C.settings.bg, bibleLayout: C.settings.bibleLayout, lower: C.settings.lower, logoMediaId: C.settings.logoMediaId, cdFinal: !!C.settings.cdFinal, cdSound: !!C.settings.cdSound, cdVolume: C.settings.cdVolume, cdPad: padKey() }
       };
+    }
+
+    /** Letra propia del monitor de los músicos (va más adelantada que la pantalla). null = usa la misma que la pantalla */
+    function setStage(v) {
+      const key = v ? [v.slide ? v.slide.label + v.slide.text : '', v.next ? v.next.label + v.next.text : '', v.name || ''].join('|') : '';
+      if (key === C._stageKey) return;
+      C._stageKey = key;
+      C.stage = v || null;
+      publish();
     }
 
     function publish() {
@@ -789,7 +798,7 @@
       list, current: () => at(C.cursor, list()), nextOf, prevOf, slidesOf,
       padKey, go, goQuick, next, prev, jumpItem, projectQuick, closeQuick, toggleFlag, startCountdown, stopCountdown,
       editSlide, resliceSongs, addItem, removeItem, moveItem, openService, newService, services, setSetting, setStageMsg,
-      connected, save: scheduleSave, changed
+      connected, save: scheduleSave, changed, setStage
     });
     const cdTimer = setInterval(checkCountdown, 250);
     if (cdTimer && cdTimer.unref) cdTimer.unref();
