@@ -11,7 +11,7 @@
 
   const CONFIG = {
     // Pega aquí la URL de tu implementación de Apps Script (termina en /exec)
-    GOOGLE_APPS_SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbzB-EGAH86906c5fiwu5z0NQMV3ekwj_VFIyg0aoGkJfikkbDQKAXn_yFtxaQJLx1B6uQ/exec',
+    GOOGLE_APPS_SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbwn7bZ5T4hLXqqCxVb0hhs5MKHuSSXabMH-rUWlEgLS71zYviAO_PzPxjlPb24lFfvnfw/exec',
     REQUEST_TIMEOUT: 25000,
     CACHE_KEY: 'alabanza.cache.v1'
   };
@@ -175,6 +175,23 @@
     emit();
   }
 
+  // ---------- Tiempos de la secuencia con las letras (hoja «Tiempos» de Google Sheets) ----------
+  /** Lee todos los tiempos guardados: { idCanción: { n, marks, bg, mode, video, at } } */
+  async function getTimes() {
+    const r = await call('getTimes');
+    const out = {};
+    (r.times || []).forEach((row) => {
+      try { const d = typeof row.json === 'string' ? JSON.parse(row.json) : row.json; if (d && Array.isArray(d.marks)) out[String(row.id)] = d; } catch (e) { /* fila dañada: se ignora */ }
+    });
+    return out;
+  }
+  /** Guarda (o borra, si data es null) los tiempos de una canción. Pide el modo administrador, como el resto de escrituras. */
+  async function saveTimes(id, data) {
+    if (!adminPin) throw new Error('Activa el modo administrador para guardar los tiempos en Google Sheets');
+    await call('saveTimes', { id: String(id), json: data ? JSON.stringify(data) : '' }, true);
+    return true;
+  }
+
   // ---------- Administración ----------
   /** Valida el PIN en el servidor. Devuelve true/false. */
   async function verifyAdminPin(pin) {
@@ -227,7 +244,7 @@
     initialize, refresh, getAllSongs, getSongById, searchSongs,
     getSetlistEntries, getSetlistDates, saveSetlist,
     verifyAdminPin, setAdminMode, isAdminMode,
-    addSong, updateSong, deleteSong,
+    addSong, updateSong, deleteSong, getTimes, saveTimes,
     isLoaded: () => loaded,
     isOffline: () => offline
   };
