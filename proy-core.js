@@ -539,8 +539,8 @@
       return {
         rev: ++C.rev, showN: C.showN, ts: Date.now(), slide, next: nextSlide, itemTitle: it ? it.title : '',
         position: C.cursor ? { item: C.cursor.item + 1, items: items.length, slide: C.cursor.slide + 1, slides: slidesOf(it).length } : null,
-        flags: Object.assign({}, C.flags), countdown: C.countdown, stageMsg: C.stageMsg, stage: C.stage || null,
-        settings: { text: C.settings.text, bg: C.settings.bg, bibleLayout: C.settings.bibleLayout, lower: C.settings.lower, logoMediaId: C.settings.logoMediaId, cdFinal: !!C.settings.cdFinal, cdSound: !!C.settings.cdSound, cdVolume: C.settings.cdVolume, cdPad: padKey() }
+        flags: Object.assign({}, C.flags), countdown: C.countdown, stageMsg: C.stageMsg, stage: C.stage || null, vsync: C.vsync || null,
+        settings: { text: C.settings.text, bg: songBg(it), bibleLayout: C.settings.bibleLayout, lower: C.settings.lower, logoMediaId: C.settings.logoMediaId, cdFinal: !!C.settings.cdFinal, cdSound: !!C.settings.cdSound, cdVolume: C.settings.cdVolume, cdPad: padKey() }
       };
     }
 
@@ -552,6 +552,14 @@
       C.stage = v || null;
       publish();
     }
+
+    /** Fondo propio de la canción que se proyecta (C.songBgs['lib-12'] = { mediaId } ó { preset }), mezclado con el fondo general */
+    function songBg(it) {
+      const ov = it && it.meta && C.songBgs && C.songBgs[it.meta.songId];
+      return ov ? Object.assign({}, C.settings.bg, { mediaId: null, preset: null }, ov) : C.settings.bg;
+    }
+    /** Video que va al ritmo de la secuencia: { m: idMedia, pos: segundo del video, playing, ts: Date.now() al medirlo, fit } */
+    function setVideoSync(v) { C.vsync = v || null; publish(); }
 
     function publish() {
       const s = liveState();
@@ -798,7 +806,7 @@
       list, current: () => at(C.cursor, list()), nextOf, prevOf, slidesOf,
       padKey, go, goQuick, next, prev, jumpItem, projectQuick, closeQuick, toggleFlag, startCountdown, stopCountdown,
       editSlide, resliceSongs, addItem, removeItem, moveItem, openService, newService, services, setSetting, setStageMsg,
-      connected, save: scheduleSave, changed, setStage
+      connected, save: scheduleSave, changed, setStage, setVideoSync
     });
     const cdTimer = setInterval(checkCountdown, 250);
     if (cdTimer && cdTimer.unref) cdTimer.unref();
