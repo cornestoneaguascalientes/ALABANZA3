@@ -328,7 +328,7 @@
     box.style.maxHeight = '';
     const top = box.getBoundingClientRect().top + window.scrollY;
     const room = window.innerHeight - top - 16;
-    box.style.maxHeight = Math.max(150, Math.min(room, window.innerHeight * 0.6)) + 'px';
+    box.style.maxHeight = Math.max(260, room) + 'px';
   }
 
   // ============================================================
@@ -938,7 +938,9 @@
           const s = Database.getSongById(id);
           return s ? Items.song({ id: 'lib-' + s.id, source: 'library', title: s.title, key: s.originalKey, lyrics: s.lyrics }, songOpts()) : null;
         },
-        toast
+        toast,
+        mediaList: () => ui.media.filter((m) => m.kind !== 'video'),
+        mediaItem: (r) => Items.media(r)
       });
       S.instance = sync;
       sync.mount($('pj-seq-panel'));
