@@ -286,3 +286,20 @@ input[type="color"].pj-in { padding: 2px; height: 36px; }
 .pj-fxbtn.on { border-color: var(--fg); box-shadow: 0 0 0 1px var(--fg); }
 .pj-fxbtn .pj-fxthumb { width: 100%; }
 .pj-fxname { font-size: 11px; font-weight: 600; padding: 4px 6px; background: var(--s1); }
+
+/* ===== Diseño del centro: monitores chicos arriba, diapositivas grandes abajo ===== */
+@media (min-width: 900px) {
+  .pj-center { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 6px 14px; align-items: start; }
+  .pj-center > .pj-mons { grid-column: 1; grid-row: 1; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .pj-center > .pj-chk { grid-column: 1; grid-row: 2; }
+  .pj-center > .pj-edit { grid-column: 2; grid-row: 1 / span 2; margin-top: 0; padding: 0; }
+  .pj-center > .pj-edit .pj-in { margin-bottom: 4px; }
+  .pj-center > .pj-h, .pj-center > .pj-slides { grid-column: 1 / -1; }
+  .pj-mon-t { font-size: 10px; margin-bottom: 2px; }
+}
+/* Diapositivas más grandes y con el texto más legible */
+.pj-slides { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; max-height: 60vh; }
+.pj-slide { min-height: 130px; padding: 10px 12px 10px 14px; font-size: 15px; line-height: 1.3; }
+.pj-slide-l { font-size: 12px; }
+@media (max-width: 599px) { .pj-slides { grid-template-columns: 1fr; max-height: 50vh; } }
+.pj-slide-t { font-size: 15px; -webkit-line-clamp: 5; }
