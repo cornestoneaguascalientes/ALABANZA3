@@ -1,20 +1,22 @@
 /**
- * PROY-SEQSYNC.JS - Las diapositivas de la letra siguen a la secuencia (multitrack)
+ * PROY-SEQSYNC.JS - Las diapositivas (o un video) siguen a la secuencia (multitrack)
  *
- * Se graban UNA vez los tiempos de cada canción (en qué segundo cambia cada parte) y al darle play a la
- * secuencia la proyección cambia sola.
+ * Cada canción tiene una LÍNEA DE TIEMPO de cortes. Un corte = { t: segundo en que empieza, s: nº de diapositiva }
+ * y dura hasta el siguiente corte («de aquí a aquí»). Donde no hay letra se pone un corte sin letra:
+ *   { t, s: -1, k: 'clear' | 'logo' | 'img', m?: idImagen, name?: 'Intro' }
+ *   clear = se quita el texto y queda el fondo · logo = logo · img = una imagen de Media.
  *
- *  - Marca = { t: segundo, s: nº de diapositiva }   ó   { t, s: -1, name: 'Intro', m: idImagen? } (parte SIN letra:
- *    muestra el logo, o la imagen elegida, en vez de la letra anterior).
- *  - Grabar: «Grabar tiempos», play, y se pasan las diapositivas como siempre. Se resta un tiempo de reacción (ajustable).
- *  - Editor: cada marca se puede cambiar de diapositiva, mover ±0.5 s, fijar a la posición actual («aquí») o escuchar desde 2 s antes.
- *  - Saltar EN VIVO: «Ir a» una sección (Coro, Intro…) mueve la secuencia a ese segundo y muestra su letra.
- *    «Al terminar esta parte ir a…» deja armado el salto para cuando la sección actual acabe (vuelve al coro sin tocar nada).
- *  - Escenario: un adelanto extra solo para el monitor de los músicos (api.C.setStage).
- *  - Guardado: localStorage + (si la consola lo conecta) la nube: api.saveRemote(id, data) / api.loadRemote().
- *    También se puede exportar/importar un archivo JSON.
+ * Datos por canción: { n: nº de diapositivas, marks: [cortes], bg?: { mediaId } | { preset }, mode: 'slides' | 'video',
+ *                      video?: { m: idMedia, off: segundos }, at: fecha }
+ *  - mode 'video': en la pantalla va un video de Media, sincronizado con la secuencia (su audio se silencia: suena la secuencia).
+ *    Las letras (si hay cortes) siguen yendo al monitor de escenario.
+ *  - bg: fondo propio de la canción (animado o imagen/video de Media) cada vez que se proyecta.
  *
- * api (la pone la consola): { C, itemFor(id), quickFor(id), toast(msg, tipo), mediaList(), mediaItem(rec), saveRemote?, loadRemote? }
+ * Guardado: localStorage + Google Sheets (api.saveRemote / api.loadRemote). Se puede exportar/importar un JSON.
+ * Editor: ventana con barra de tiempo (clic = mover la secuencia), «Cortar aquí», «Sin letra aquí» y una fila por corte.
+ * En vivo: «Ir a» una sección y «Al terminar esta parte ir a…». Escenario: adelanto extra para los músicos.
+ *
+ * api (la pone la consola): { C, itemFor, quickFor, toast, mediaList(), mediaItem(rec), fxList(), saveRemote?, loadRemote? }
  */
 (function (root) {
   'use strict';
@@ -22,10 +24,13 @@
   const Proy = root.Proy = root.Proy || {};
   const KEY = 'alabanza.seqsync.v1';
   const DEF = { follow: false, lead: 0.25, stageLead: 0, reaction: 0.3, songs: {} };
+  const KINDS = { clear: 'Texto limpio', logo: 'Logo', img: 'Imagen' };
+  const KCOL = { clear: '#4a4a4a', logo: '#6b6b6b', img: '#8e4ec6' };
   const r2 = (n) => Math.round(n * 100) / 100;
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
   const fmt = (s) => { s = Math.max(0, Number(s) || 0); const m = Math.floor(s / 60); return m + ':' + (s - m * 60).toFixed(1).padStart(4, '0'); };
+  const kindOf = (m) => (m.s >= 0 ? null : m.m ? 'img' : m.k === 'clear' ? 'clear' : 'logo');
 
   function loadCfg() {
     try { const c = JSON.parse(localStorage.getItem(KEY)); if (c && typeof c === 'object') return Object.assign({}, DEF, c, { songs: c.songs || {} }); } catch (e) { /* noop */ }
@@ -49,19 +54,15 @@
   function create(api) {
     const C = api.C;
     let cfg = loadCfg(), rec = null, applied = null, offChange = null, tk = null, msg = '', msgAt = 0;
-    let queued = null, prevIdx = null, lastPos = 0, stageOn = false;
-    const warned = {}, ncache = {}, listeners = new Set();
+    let queued = null, prevIdx = null, lastPos = 0, stageOn = false, vs = null, vsOn = false, errAt = 0;
+    const warned = {}, ncache = {}, listeners = new Set(), saveT = {};
     const songKey = (id) => 'lib-' + id;
     const emit = () => listeners.forEach((fn) => { try { fn(); } catch (e) { /* noop */ } });
     const say = (text, type) => { msg = text; msgAt = Date.now(); if (api.toast) api.toast(text, type); emit(); };
     const MT = () => root.Multitrack || null;
-
-    const seq = () => {
-      try { return MT() && MT().remote && MT().remote.quick ? MT().remote.quick() : null; } catch (e) { return null; }
-    };
+    const seq = () => { try { return MT() && MT().remote && MT().remote.quick ? MT().remote.quick() : null; } catch (e) { return null; } };
 
     // ---------- Canción / diapositivas ----------
-    /** El elemento (canción) que se proyecta para esa canción de la biblioteca. En memoria 3 s para no rehacerlo a cada rato */
     function itemOf(id) {
       const hit = ncache[id];
       if (hit && Date.now() - hit.at < 3000) return hit.it;
@@ -76,29 +77,26 @@
       return it;
     }
     const slidesOfId = (id) => { const it = itemOf(id); return it ? C.slidesOf(it) : []; };
-    const slidesCount = (id) => slidesOfId(id).length;
-    function slideLabels(id) {
-      return slidesOfId(id).map((s) => (s.label || 'Diapositiva') + (s.part ? ' ' + s.part : ''));
-    }
-    /** Nombre de la sección de una marca: la etiqueta de su diapositiva («Coro») o el nombre de la parte sin letra */
+    const slideLabel = (s) => (s.label || 'Diapositiva') + (s.part ? ' ' + s.part : '');
+    /** Nombre de la sección de un corte: la etiqueta de su diapositiva («Coro») o el nombre que se le puso a la parte sin letra */
     function secName(id, m) {
-      if (m.s < 0) return m.name || 'Sin letra';
+      if (m.s < 0) return m.name || '';
       const s = slidesOfId(id)[m.s];
       return s ? (s.label || 'Diapositiva') : 'Diapositiva ' + (m.s + 1);
     }
 
-    /** Muestra la diapositiva `slide` de la canción */
     function show(id, slide) {
       const idx = api.itemFor(id);
+      const noFlags = !C.flags.logo && !C.flags.black && !C.flags.clear;
       if (idx >= 0) {
         const cur = C.cursor;
-        if (C.mode === 'service' && cur && cur.item === idx && cur.slide === slide && !C.flags.logo && !C.flags.black) return true;
+        if (C.mode === 'service' && cur && cur.item === idx && cur.slide === slide && noFlags) return true;
         C.go(idx, slide);
         return true;
       }
       const qi = C.mode === 'quick' && C.quick && C.quick.items[0];
       if (qi && qi.meta && qi.meta.songId === songKey(id)) {
-        if (C.cursor && C.cursor.slide === slide && !C.flags.logo && !C.flags.black) return true;
+        if (C.cursor && C.cursor.slide === slide && noFlags) return true;
         C.goQuick(slide);
         return true;
       }
@@ -108,44 +106,64 @@
       if (slide) C.goQuick(slide);
       return true;
     }
-    /** Parte sin letra: logo, o la imagen elegida */
     function showBlank(m) {
-      const r = m.m && C.getMedia ? C.getMedia(m.m) : null;
+      const k = kindOf(m), r = k === 'img' && C.getMedia ? C.getMedia(m.m) : null;
       if (r && api.mediaItem) { C.projectQuick(api.mediaItem(r)); return true; }
-      C.flags = { black: false, clear: false, logo: true };
+      C.flags = k === 'clear' ? { black: false, clear: true, logo: false } : { black: false, clear: false, logo: true };
       C.changed(true);
       return true;
     }
-    function showMark(id, m) { return m.s >= 0 ? show(id, m.s) : showBlank(m); }
+    const showMark = (id, m) => (m.s >= 0 ? show(id, m.s) : showBlank(m));
     function currentSlide(id) {
       const cur = C.cursor, it = cur && C.list()[cur.item];
       return it && it.meta && it.meta.songId === songKey(id) ? cur.slide : null;
     }
 
-    // ---------- Marcas ----------
-    const same = (a, b) => a.s === b.s && (a.s >= 0 || (a.name || '') === (b.name || ''));
+    // ---------- Datos ----------
     function cleanMarks(marks) {
-      const sorted = marks.slice().sort((a, b) => a.t - b.t), out = [];
-      sorted.forEach((m) => {
-        const c = { t: r2(Math.max(0, m.t)), s: m.s };
-        if (m.s < 0) { c.name = m.name || 'Sin letra'; if (m.m) c.m = m.m; }
-        if (!out.length || !same(out[out.length - 1], c)) out.push(c);
+      const out = [];
+      marks.slice().sort((a, b) => a.t - b.t).forEach((m) => {
+        const c = { t: r2(Math.max(0, Number(m.t) || 0)), s: Number(m.s) };
+        if (!(c.s >= 0)) { c.s = -1; const k = m.m ? 'img' : m.k === 'clear' ? 'clear' : 'logo'; c.k = k === 'img' ? 'logo' : k; if (m.m) c.m = m.m; if (m.name) c.name = String(m.name).slice(0, 30); }
+        if (out.length && out[out.length - 1].t === c.t) out.pop();      // dos cortes en el mismo segundo: gana el último
+        out.push(c);
       });
       return out;
     }
     const markIndexAt = (marks, t) => { for (let i = marks.length - 1; i >= 0; i--) if (marks[i].t <= t) return i; return -1; };
+    const isEmpty = (d) => !d || (!d.marks.length && !d.bg && !(d.mode === 'video' && d.video && d.video.m));
 
+    function syncBgs() {
+      const m = {};
+      Object.keys(cfg.songs).forEach((id) => { const b = cfg.songs[id] && cfg.songs[id].bg; if (b && (b.mediaId || b.preset)) m[songKey(id)] = b; });
+      C.songBgs = m;
+    }
     function persist(id) {
-      saveCfg(cfg);
-      if (api.saveRemote && id) { try { Promise.resolve(api.saveRemote(id, cfg.songs[id] || null)).catch(() => {}); } catch (e) { /* noop */ } }
+      saveCfg(cfg); syncBgs();
+      if (!api.saveRemote || !id) return;
+      clearTimeout(saveT[id]);                                              // un solo envío cuando se deja de mover (no uno por cada tecla)
+      saveT[id] = setTimeout(() => {
+        const data = cfg.songs[id] || null;
+        Promise.resolve().then(() => api.saveRemote(id, data)).catch((e) => {
+          if (Date.now() - errAt > 15000) { errAt = Date.now(); say('Se guardó en este equipo, pero no en Google Sheets: ' + ((e && e.message) || 'sin conexión'), 'error'); }
+        });
+      }, 1200);
     }
-    function setMarks(id, marks) {
-      if (!marks.length) delete cfg.songs[id];
-      else cfg.songs[id] = { n: slidesCount(id) || (cfg.songs[id] && cfg.songs[id].n) || 0, marks: cleanMarks(marks), at: Date.now() };
-      applied = null; prevIdx = null; persist(id); emit();
+    /** Cambia datos de una canción (marks, bg, mode, video) y la guarda */
+    function setData(id, patch) {
+      const old = cfg.songs[id] || { n: 0, marks: [] };
+      const d = Object.assign({}, old, patch);
+      if (patch.marks) d.marks = cleanMarks(patch.marks);
+      d.n = slidesOfId(id).length || old.n || 0;
+      d.at = Date.now();
+      if (isEmpty(d)) delete cfg.songs[id]; else cfg.songs[id] = d;
+      applied = null; prevIdx = null; persist(id);
+      if (patch.bg !== undefined && C.publish) C.publish();
+      emit();
     }
+    const setMarks = (id, marks) => setData(id, { marks });
 
-    // ---------- Grabar ----------
+    // ---------- Grabar tapeando ----------
     function startRec() {
       const q = seq();
       if (!q || !q.id) { say('Primero carga una canción en la secuencia (pestaña Herramientas).', 'error'); return false; }
@@ -154,7 +172,7 @@
       rec = { id: q.id, marks: [], lastKey: null, started: false };
       if (offChange) offChange();
       offChange = C.onChange(onProjection);
-      say('Grabando: dale play a la secuencia y pasa las diapositivas. Después afinas los tiempos en la lista.');
+      say('Grabando: dale play a la secuencia y pasa las diapositivas. Después afinas los cortes en el editor.');
       return true;
     }
     function onProjection() {
@@ -164,52 +182,92 @@
       const s = currentSlide(rec.id);
       if (s == null || String(s) === rec.lastKey) return;
       rec.lastKey = String(s);
-      rec.marks.push({ t: r2(Math.max(0, q.pos - cfg.reaction)), s });   // se resta el tiempo de reacción de la mano
+      rec.marks.push({ t: r2(Math.max(0, q.pos - cfg.reaction)), s });
       emit();
     }
     function stopRec(saveIt) {
       if (!rec) return false;
       if (offChange) { offChange(); offChange = null; }
       const r = rec; rec = null; applied = null;
-      if (saveIt && r.marks.length) {
-        const keep = (cfg.songs[r.id] ? cfg.songs[r.id].marks.filter((m) => m.s < 0) : []);   // las partes sin letra ya puestas se conservan
-        setMarks(r.id, r.marks.concat(keep));
-        say('Tiempos guardados (' + cfg.songs[r.id].marks.length + ' marcas). Activa «Las diapositivas siguen a la secuencia».');
-      } else if (saveIt) say('No se anotó ningún cambio. Dale play a la secuencia y pasa las diapositivas mientras graba.', 'error');
+      if (saveIt && r.marks.length) { setMarks(r.id, r.marks); say('Cortes guardados (' + cfg.songs[r.id].marks.length + '). Afínalos en el editor si hace falta.'); }
+      else if (saveIt) say('No se anotó ningún cambio. Dale play a la secuencia y pasa las diapositivas mientras graba.', 'error');
       else say('Grabación cancelada.');
       emit();
       return true;
     }
 
+    // ---------- Editar la línea de tiempo ----------
+    function cutHere(kind) {
+      const q = seq();
+      if (!q || !q.id) { say('Carga una canción en la secuencia.', 'error'); return; }
+      const d = cfg.songs[q.id], marks = d ? d.marks.map((m) => Object.assign({}, m)) : [], n = slidesOfId(q.id).length, pos = r2(q.pos);
+      const idx = markIndexAt(marks, pos);
+      let nu;
+      if (kind === 'blank') nu = { t: pos, s: -1, k: 'clear' };
+      else {
+        let prev = -1;
+        for (let i = idx; i >= 0; i--) if (marks[i].s >= 0) { prev = marks[i].s; break; }
+        nu = { t: pos, s: Math.min(Math.max(0, n - 1), prev + 1) };
+      }
+      if (!marks.length && pos > 0.3) marks.push({ t: 0, s: -1, k: 'clear' });          // lo de antes del primer corte: sin letra
+      marks.push(nu);
+      setMarks(q.id, marks);
+    }
+    function spread() {
+      const q = seq();
+      if (!q || !q.id || !q.dur) { say('Carga una canción en la secuencia y espera a que esté lista.', 'error'); return; }
+      const n = slidesOfId(q.id).length;
+      if (!n) { say('Esa canción no tiene diapositivas.', 'error'); return; }
+      setMarks(q.id, Array.from({ length: n }, (_, i) => ({ t: r2(i * q.dur / n), s: i })));
+      say('Reparto parejo listo. Ahora ajusta cada corte (muévelos en la barra o cambia el tiempo).');
+    }
+    function editMark(id, i, patch) {
+      const d = cfg.songs[id]; if (!d || !d.marks[i]) return;
+      const marks = d.marks.map((m) => Object.assign({}, m)), m = marks[i];
+      if ('t' in patch) m.t = Math.max(0, Number(patch.t) || 0);
+      if ('end' in patch) { if (marks[i + 1]) marks[i + 1].t = Math.max(m.t + 0.05, Number(patch.end) || 0); }
+      if ('content' in patch) {                       // 's:3' | 'clear' | 'logo' | 'img:<id>'
+        const c = String(patch.content);
+        delete m.m;
+        if (c.indexOf('s:') === 0) { m.s = Number(c.slice(2)); delete m.k; delete m.name; }
+        else if (c.indexOf('img:') === 0) { m.s = -1; m.k = 'logo'; m.m = c.slice(4); }
+        else { m.s = -1; m.k = c === 'clear' ? 'clear' : 'logo'; }
+      }
+      if ('name' in patch) m.name = String(patch.name || '').slice(0, 30);
+      setMarks(id, marks);
+    }
+    const delMark = (id, i) => { const d = cfg.songs[id]; if (!d) return; const marks = d.marks.slice(); marks.splice(i, 1); setMarks(id, marks); };
+    function clearMarks(id) {
+      id = id || (seq() && seq().id); if (!id) return;
+      delete cfg.songs[id]; delete warned[id]; applied = null; persist(id); emit();
+    }
+
     // ---------- Saltar en vivo ----------
-    /** Secciones disponibles de la canción en la secuencia: [{name, first}] ordenadas por su primer tiempo */
     function sections(id) {
       const d = cfg.songs[id];
       if (!d) return [];
       const seen = new Map();
-      d.marks.forEach((m) => { const n = secName(id, m); if (!seen.has(n)) seen.set(n, m.t); });
+      d.marks.forEach((m) => { const n = secName(id, m); if (n && !seen.has(n)) seen.set(n, m.t); });
       return [...seen.entries()].map(([name, first]) => ({ name, first })).sort((a, b) => a.first - b.first);
     }
-    /** Mueve la secuencia a la sección y muestra su letra. Si se repite (coros), toma la última que ya pasó; si no, la siguiente */
     function jump(name, fromQueue) {
       const q = seq();
       if (!q || !q.id || !q.ready) { say('No hay secuencia lista.', 'error'); return false; }
       const d = cfg.songs[q.id];
-      if (!d) { say('Esta canción no tiene tiempos grabados.', 'error'); return false; }
+      if (!d) { say('Esta canción no tiene tiempos.', 'error'); return false; }
       const cands = d.marks.filter((m) => secName(q.id, m) === name);
       if (!cands.length) { say('«' + name + '» no tiene tiempo marcado.', 'error'); return false; }
       const before = cands.filter((m) => m.t <= q.pos + 0.05);
       const m = before.length ? before[before.length - 1] : cands[0];
       if (!MT() || !MT().seek) return false;
       MT().seek(m.t);
-      showMark(q.id, m);
+      if (d.mode !== 'video') showMark(q.id, m);
       applied = { id: q.id, idx: d.marks.indexOf(m) };
       prevIdx = applied.idx; lastPos = m.t;
       if (!fromQueue) say('Saltó a «' + name + '» (' + fmt(m.t) + ')');
       emit();
       return true;
     }
-    /** Deja armado el salto para cuando termine la sección actual (name vacío = cancelar) */
     function jumpAfter(name) {
       const q = seq();
       queued = name && q && q.id ? { id: q.id, name } : null;
@@ -218,27 +276,43 @@
     }
 
     // ---------- Seguir ----------
-    function setStage(id, d, pos) {
-      const lead = cfg.stageLead;
+    function clearLive() {
+      applied = null; prevIdx = null;
+      if (stageOn && C.setStage) { C.setStage(null); stageOn = false; }
+      if (vsOn && C.setVideoSync) { C.setVideoSync(null); vsOn = false; vs = null; }
+    }
+    function stageFor(id, d, pos, videoMode) {
       if (!C.setStage) return;
-      if (!(lead > 0)) { if (stageOn) { C.setStage(null); stageOn = false; } return; }
+      const lead = cfg.stageLead;
+      if (!(lead > 0) && !videoMode) { if (stageOn) { C.setStage(null); stageOn = false; } return; }
       const i = markIndexAt(d.marks, pos + cfg.lead + lead);
-      if (i < 0) { C.setStage(null); stageOn = false; return; }
+      if (i < 0) { if (stageOn) { C.setStage(null); stageOn = false; } return; }
       const m = d.marks[i], sl = slidesOfId(id);
-      C.setStage(m.s >= 0 ? { slide: sl[m.s] || null, next: sl[m.s + 1] || null } : { slide: null, next: null, name: m.name || 'Sin letra' });
+      C.setStage(m.s >= 0 ? { slide: sl[m.s] || null, next: sl[m.s + 1] || null } : { slide: null, next: null, name: m.name || (kindOf(m) === 'img' ? 'Imagen' : '') });
       stageOn = true;
     }
+    function videoFor(q, d) {
+      if (!C.setVideoSync) return;
+      const now = Date.now(), pos = q.pos + (Number(d.video.off) || 0);
+      const exp = vs ? vs.pos + (vs.playing ? (now - vs.ts) / 1000 : 0) : 0;
+      if (!vs || vs.m !== d.video.m || vs.playing !== q.playing || Math.abs(pos - exp) > 0.35 || now - vs.ts > 3000) {
+        vs = { m: d.video.m, pos, playing: !!q.playing, ts: now, fit: d.video.fit || 'contain' };
+        C.setVideoSync(vs); vsOn = true;
+      }
+    }
     function followTick(q) {
-      if (!q || !q.ready || !q.playing) { applied = null; prevIdx = null; if (stageOn && C.setStage) { C.setStage(null); stageOn = false; } return; }
-      const d = cfg.songs[q.id];
-      if (!d || !d.marks.length) return;
-      const n = slidesCount(q.id);
+      const d = q && q.id ? cfg.songs[q.id] : null;
+      if (!q || !q.ready || !d) { clearLive(); return; }
+      const videoMode = d.mode === 'video' && d.video && d.video.m;
+      if (videoMode) videoFor(q, d); else if (vsOn) { C.setVideoSync(null); vsOn = false; vs = null; }
+      if (!d.marks.length) { if (stageOn) { C.setStage(null); stageOn = false; } return; }
+      const n = slidesOfId(q.id).length;
       if (n && d.n && n !== d.n) {
-        if (!warned[q.id]) { warned[q.id] = true; say('Los tiempos de esta canción se grabaron con ' + d.n + ' diapositivas y ahora tiene ' + n + '. Vuelve a grabarlos.', 'error'); }
+        if (!warned[q.id]) { warned[q.id] = true; say('Los tiempos de esta canción se hicieron con ' + d.n + ' diapositivas y ahora tiene ' + n + '. Revisa los cortes en el editor.', 'error'); }
         return;
       }
       const idx = markIndexAt(d.marks, q.pos + cfg.lead);
-      const natural = Math.abs(q.pos - lastPos) < 0.6;     // avance normal (no un salto del control de posición)
+      const natural = q.playing && Math.abs(q.pos - lastPos) < 0.6;
       lastPos = q.pos;
       if (idx >= 0 && queued && queued.id === q.id && natural && prevIdx != null && idx > prevIdx &&
         secName(q.id, d.marks[idx]) !== secName(q.id, d.marks[prevIdx])) {
@@ -246,9 +320,9 @@
         if (jump(name, true)) { say('Volvió a «' + name + '».'); return; }
       }
       prevIdx = idx;
-      setStage(q.id, d, q.pos);
-      if (idx < 0) return;
-      if (applied && applied.id === q.id && applied.idx === idx) return;      // un cambio manual se respeta hasta la siguiente marca
+      stageFor(q.id, d, q.pos, videoMode);
+      if (videoMode || idx < 0) return;
+      if (applied && applied.id === q.id && applied.idx === idx) return;
       if (showMark(q.id, d.marks[idx])) applied = { id: q.id, idx };
     }
     function tick() {
@@ -262,19 +336,19 @@
         }
         return;
       }
-      if (cfg.follow) followTick(q);
-      else if (stageOn && C.setStage) { C.setStage(null); stageOn = false; }
+      if (cfg.follow) followTick(q); else clearLive();
     }
+    syncBgs();
     tk = ticker(tick, 80); tk.start();
 
     // ---------- Estado y ajustes ----------
     function status() {
       const q = seq(), d = q && q.id ? cfg.songs[q.id] : null;
-      const n = q && q.id ? slidesCount(q.id) : 0;
+      const n = q && q.id ? slidesOfId(q.id).length : 0;
       return {
         follow: !!cfg.follow, lead: cfg.lead, stageLead: cfg.stageLead, reaction: cfg.reaction,
         rec: rec ? { count: rec.marks.length, started: rec.started } : null,
-        seq: q && q.id ? { id: q.id, title: q.title, playing: q.playing, pos: q.pos, ready: q.ready } : null,
+        seq: q && q.id ? { id: q.id, title: q.title, playing: q.playing, pos: q.pos, ready: q.ready, dur: q.dur } : null,
         data: d || null, n, linked: n > 0, outdated: !!(d && n && d.n && d.n !== n), queued: queued && q && queued.id === q.id ? queued.name : ''
       };
     }
@@ -288,87 +362,196 @@
       cfg.follow = !!on; applied = null; prevIdx = null; saveCfg(cfg);
       if (on) {
         const s = status();
-        if (!s.seq) say('Activado. Carga una canción en la secuencia para que las diapositivas la sigan.');
-        else if (!s.data) say('Esta canción todavía no tiene tiempos: usa «Grabar tiempos».', 'error');
+        if (!s.seq) say('Activado. Carga una canción en la secuencia para que las letras la sigan.');
+        else if (!s.data) say('Esta canción todavía no tiene tiempos: ábrelos en el editor.', 'error');
       }
       emit();
     }
     const setNum = (k, max) => (v) => { cfg[k] = Math.max(0, Math.min(max, Number(v) || 0)); saveCfg(cfg); emit(); };
     const setLead = setNum('lead', 1.5), setStageLead = setNum('stageLead', 8), setReaction = setNum('reaction', 1.5);
-    function clearMarks(id) {
-      id = id || (seq() && seq().id); if (!id) return;
-      delete cfg.songs[id]; delete warned[id]; applied = null; persist(id); emit();
-    }
-    function editMark(id, i, patch) {
-      const d = cfg.songs[id]; if (!d || !d.marks[i]) return;
-      const marks = d.marks.map((m) => Object.assign({}, m));
-      const m = marks[i];
-      if ('t' in patch) m.t = Math.max(0, Number(patch.t) || 0);
-      if ('s' in patch) { m.s = Number(patch.s); if (m.s < 0) { m.name = m.name || 'Sin letra'; } else { delete m.name; delete m.m; } }
-      if ('name' in patch) m.name = String(patch.name || '').slice(0, 30) || 'Sin letra';
-      if ('m' in patch) { if (patch.m) m.m = patch.m; else delete m.m; }
-      setMarks(id, marks);
-    }
-    const delMark = (id, i) => { const d = cfg.songs[id]; if (!d) return; const marks = d.marks.slice(); marks.splice(i, 1); setMarks(id, marks); };
-    /** Agrega una parte sin letra en la posición actual de la secuencia */
-    function addBlank(name) {
-      const q = seq(); if (!q || !q.id) { say('Carga una canción en la secuencia.', 'error'); return; }
-      const d = cfg.songs[q.id];
-      setMarks(q.id, (d ? d.marks : []).concat([{ t: q.pos, s: -1, name: String(name || '').trim().slice(0, 30) || 'Sin letra' }]));
-      say('Parte sin letra marcada en ' + fmt(q.pos));
-    }
-    const exportData = () => JSON.stringify({ app: 'alabanza-seqsync', version: 2, songs: cfg.songs }, null, 1);
+    const exportData = () => JSON.stringify({ app: 'alabanza-seqsync', version: 3, songs: cfg.songs }, null, 1);
     function importData(text) {
       let j; try { j = JSON.parse(text); } catch (e) { say('El archivo no es válido.', 'error'); return 0; }
       const songs = j && j.songs; if (!songs || typeof songs !== 'object') { say('El archivo no trae tiempos.', 'error'); return 0; }
       let n = 0;
-      Object.keys(songs).forEach((id) => { const d = songs[id]; if (d && Array.isArray(d.marks)) { cfg.songs[id] = { n: d.n || 0, marks: cleanMarks(d.marks), at: d.at || Date.now() }; persist(id); n++; } });
+      Object.keys(songs).forEach((id) => { const d = songs[id]; if (d && Array.isArray(d.marks)) { cfg.songs[id] = Object.assign({}, d, { marks: cleanMarks(d.marks), at: d.at || Date.now() }); persist(id); n++; } });
       say(n + ' canción(es) importadas.'); emit(); return n;
     }
-    /** Trae los tiempos de la nube; gana el más reciente */
     function pullRemote() {
       if (!api.loadRemote) return Promise.resolve(0);
       return Promise.resolve(api.loadRemote()).then((map) => {
         let n = 0;
         Object.keys(map || {}).forEach((id) => { const r = map[id], l = cfg.songs[id]; if (r && Array.isArray(r.marks) && (!l || (r.at || 0) > (l.at || 0))) { cfg.songs[id] = r; n++; } });
-        if (n) { saveCfg(cfg); applied = null; emit(); }
+        if (n) { saveCfg(cfg); syncBgs(); applied = null; emit(); if (C.publish) C.publish(); }
         return n;
       }).catch(() => 0);
     }
-    pullRemote();
 
-    // ---------- Panel (pestaña «Secuencia» de la consola) ----------
+    // ---------- Editor de tiempos (ventana) ----------
+    let dlg = null, dlgIv = null;
+    const STYLE = '#sq-dlg{width:min(980px,96vw);max-height:94vh;padding:0;border:1px solid var(--line-2,#444);border-radius:14px;background:var(--bg,#111);color:var(--fg,#eee)}' +
+      '#sq-dlg::backdrop{background:rgba(0,0,0,.6)}#sq-dlg .sqd{display:flex;flex-direction:column;gap:10px;padding:14px;max-height:94vh;overflow:auto}' +
+      '#sq-dlg .sqr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}#sq-dlg h3{margin:0;font-size:16px}' +
+      '#sq-bar{position:relative;height:64px;border-radius:8px;background:#000;border:1px solid var(--line-2,#444);overflow:hidden;cursor:pointer;touch-action:none}' +
+      '#sq-bar .sg{position:absolute;top:0;bottom:0;border-right:1px solid rgba(0,0,0,.6);overflow:hidden;color:#fff;font-size:11px;padding:4px 6px;white-space:nowrap;box-sizing:border-box}' +
+      '#sq-bar .sg.cur{outline:2px solid #fff;outline-offset:-2px}#sq-ph{position:absolute;top:0;bottom:0;width:2px;background:#e5484d;pointer-events:none;box-shadow:0 0 4px #e5484d}' +
+      '#sq-rows{display:flex;flex-direction:column;gap:6px}#sq-rows .rw{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--line,#333);border-left:6px solid var(--c,#666);border-radius:8px}' +
+      '#sq-rows .rw.cur{background:var(--s2,#222)}#sq-rows .rw select{flex:1 1 220px;min-width:0}#sq-rows .rw input[type=number]{width:84px}' +
+      '#sq-dlg .sqt{font-variant-numeric:tabular-nums;font-weight:700;min-width:130px}#sq-dlg small{opacity:.7}';
+
+    function openEditor() {
+      if (!dlg) {
+        const st = document.createElement('style'); st.textContent = STYLE; document.head.appendChild(st);
+        dlg = document.createElement('dialog'); dlg.id = 'sq-dlg';
+        dlg.innerHTML = '<div class="sqd">' +
+          '<div class="sqr"><h3 id="sqd-title" style="flex:1">Editor de tiempos</h3><button class="pj-btn sm" id="sqd-close" type="button">Cerrar ✕</button></div>' +
+          '<div class="sqr"><button class="pj-btn sm" id="sqd-b5" type="button">⏪ 5 s</button><button class="pj-btn sm primary" id="sqd-play" type="button">▶ Play</button><button class="pj-btn sm" id="sqd-f5" type="button">5 s ⏩</button>' +
+          '<span class="sqt" id="sqd-time">0:00.0 / 0:00.0</span><span style="flex:1"></span>' +
+          '<button class="pj-btn sm primary" id="sqd-cut" type="button" title="Atajo: C">✂ Cortar aquí</button><button class="pj-btn sm" id="sqd-blank" type="button" title="Atajo: B">Sin letra aquí</button></div>' +
+          '<div id="sq-bar" role="slider" aria-label="Línea de tiempo"></div>' +
+          '<small>Toca la barra para mover la secuencia. «Cortar aquí» parte el tramo y el nuevo trozo toma la siguiente diapositiva. Cada tramo dura hasta el siguiente corte. Atajos: Espacio, C, B.</small>' +
+          '<div class="sqr"><button class="pj-btn sm" id="sqd-spread" type="button">Repartir las diapositivas parejo (borrador)</button><button class="pj-btn sm danger" id="sqd-clear" type="button">Borrar todos los cortes</button></div>' +
+          '<div id="sq-rows"></div>' +
+          '<div class="pj-h">Esta canción: fondo y video</div>' +
+          '<div class="sqr"><label>Fondo <select class="pj-in" id="sqd-bg"></select></label></div>' +
+          '<div class="sqr"><label><input type="radio" name="sqd-mode" value="slides"> Letras en diapositivas</label><label><input type="radio" name="sqd-mode" value="video"> Video con la secuencia</label>' +
+          '<select class="pj-in" id="sqd-video" style="flex:1 1 200px"></select>' +
+          '<label>Ajuste <input class="pj-in sm" id="sqd-voff" type="number" step="0.1" style="width:80px"> s</label></div>' +
+          '<small>Video: en la pantalla se ve solo el video (sin su audio; suena la secuencia). «Ajuste» lo adelanta (+) o atrasa (−) si no cae justo. Las letras, si hay cortes, siguen yendo al escenario de los músicos.</small>' +
+          '</div>';
+        document.body.appendChild(dlg);
+        wireEditor();
+      }
+      if (!dlg.open) dlg.showModal();
+      lastRowsSig = '';
+      paintEditor(true);
+      clearInterval(dlgIv); dlgIv = setInterval(() => { if (dlg.open) paintEditor(false); else clearInterval(dlgIv); }, 120);
+    }
+    let lastRowsSig = '';
+    const $d = (id) => dlg.querySelector('#' + id);
+    function wireEditor() {
+      $d('sqd-close').onclick = () => dlg.close();
+      $d('sqd-play').onclick = () => { const q = seq(); if (!q || !MT()) return; if (q.playing) MT().pause(); else MT().play(); };
+      $d('sqd-b5').onclick = () => { const q = seq(); if (q && MT()) MT().seek(Math.max(0, q.pos - 5)); };
+      $d('sqd-f5').onclick = () => { const q = seq(); if (q && MT()) MT().seek(q.pos + 5); };
+      $d('sqd-cut').onclick = () => cutHere('slide');
+      $d('sqd-blank').onclick = () => cutHere('blank');
+      $d('sqd-spread').onclick = () => { const q = seq(); if (q && cfg.songs[q.id] && cfg.songs[q.id].marks.length && !confirm('Esto reemplaza los cortes actuales. ¿Continuar?')) return; spread(); };
+      $d('sqd-clear').onclick = () => { if (confirm('¿Borrar todos los cortes de esta canción?')) { const q = seq(); if (q) setMarks(q.id, []); } };
+      const bar = $d('sq-bar');
+      const seekTo = (e) => { const q = seq(); if (!q || !q.dur || !MT()) return; const r = bar.getBoundingClientRect(); MT().seek(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * q.dur); };
+      let dragging = false;
+      bar.addEventListener('pointerdown', (e) => { dragging = true; try { bar.setPointerCapture(e.pointerId); } catch (x) { /* noop */ } seekTo(e); });
+      bar.addEventListener('pointermove', (e) => { if (dragging) seekTo(e); });
+      ['pointerup', 'pointercancel'].forEach((t) => bar.addEventListener(t, () => { dragging = false; }));
+      const rows = $d('sq-rows');
+      rows.addEventListener('change', (e) => {
+        const q = seq(), t = e.target, i = Number(t.dataset.i); if (!q || t.dataset.f == null) return;
+        if (t.dataset.f === 'content') editMark(q.id, i, { content: t.value });
+        else if (t.dataset.f === 't') editMark(q.id, i, { t: t.value });
+        else if (t.dataset.f === 'e') editMark(q.id, i, { end: t.value });
+        else if (t.dataset.f === 'name') editMark(q.id, i, { name: t.value });
+      });
+      rows.addEventListener('click', (e) => {
+        const q = seq(), b = e.target.closest('button'); if (!q || !b) return;
+        const i = Number(b.dataset.i), d = cfg.songs[q.id]; if (!d) return;
+        if (b.dataset.act === 'del') delMark(q.id, i);
+        else if (b.dataset.act === 'here') editMark(q.id, i, { t: q.pos });
+        else if (b.dataset.act === 'hereE') editMark(q.id, i, { end: q.pos });
+        else if (b.dataset.act === 'play' && MT()) { MT().seek(Math.max(0, d.marks[i].t - 2)); MT().play(); }
+        else if (b.dataset.act === 'go' && MT()) MT().seek(d.marks[i].t);
+      });
+      $d('sqd-bg').onchange = (e) => {
+        const q = seq(); if (!q) return; const v = e.target.value;
+        setData(q.id, { bg: v.indexOf('m:') === 0 ? { mediaId: v.slice(2) } : v.indexOf('p:') === 0 ? { preset: v.slice(2) } : null });
+      };
+      dlg.querySelectorAll('input[name=sqd-mode]').forEach((r) => { r.onchange = () => { const q = seq(); if (q && r.checked) setData(q.id, { mode: r.value }); }; });
+      $d('sqd-video').onchange = (e) => {
+        const q = seq(); if (!q) return; const d = cfg.songs[q.id], v = e.target.value;
+        setData(q.id, { video: v ? { m: v, off: d && d.video ? d.video.off || 0 : 0 } : null, mode: v ? 'video' : 'slides' });
+      };
+      $d('sqd-voff').onchange = (e) => { const q = seq(), d = q && cfg.songs[q.id]; if (d && d.video) setData(q.id, { video: Object.assign({}, d.video, { off: Number(e.target.value) || 0 }) }); };
+      dlg.addEventListener('keydown', (e) => {
+        if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+        if (e.key === ' ') { e.preventDefault(); $d('sqd-play').click(); }
+        else if (e.key === 'c' || e.key === 'C') { e.preventDefault(); cutHere('slide'); }
+        else if (e.key === 'b' || e.key === 'B') { e.preventDefault(); cutHere('blank'); }
+      });
+    }
+    function paintEditor(force) {
+      const s = status(), bar = $d('sq-bar');
+      $d('sqd-title').textContent = s.seq ? 'Tiempos · ' + (s.seq.title || 'Canción ' + s.seq.id) : 'Editor de tiempos';
+      $d('sqd-play').textContent = s.seq && s.seq.playing ? '⏸ Pausa' : '▶ Play';
+      $d('sqd-time').textContent = s.seq ? fmt(s.seq.pos) + ' / ' + fmt(s.seq.dur) : '—';
+      const dur = s.seq && s.seq.dur ? s.seq.dur : 0, marks = s.data ? s.data.marks : [];
+      const sl = s.seq ? slidesOfId(s.seq.id) : [], media = api.mediaList ? api.mediaList() : [], fx = api.fxList ? api.fxList() : [];
+      const cur = markIndexAt(marks, s.seq ? s.seq.pos : 0);
+      const sig = JSON.stringify([s.seq && s.seq.id, dur, marks, sl.length, media.length, s.data && s.data.bg, s.data && s.data.mode, s.data && s.data.video]);
+      const busy = dlg.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName);
+      if ((force || sig !== lastRowsSig) && !busy) {
+        lastRowsSig = sig;
+        const colorOf = (m) => (m.s >= 0 ? (sl[m.s] && sl[m.s].color) || '#3b82f6' : KCOL[kindOf(m)]);
+        const textOf = (m) => (m.s >= 0 ? (sl[m.s] ? slideLabel(sl[m.s]) : 'Diap. ' + (m.s + 1)) : (m.name || KINDS[kindOf(m)]));
+        bar.innerHTML = dur ? marks.map((m, i) => {
+          const end = marks[i + 1] ? marks[i + 1].t : dur;
+          return '<div class="sg" data-i="' + i + '" style="left:' + (m.t / dur * 100) + '%;width:' + Math.max(0.2, (end - m.t) / dur * 100) + '%;background:' + colorOf(m) + '" title="' + esc(textOf(m) + ' · ' + fmt(m.t) + ' – ' + fmt(end)) + '">' + esc(textOf(m)) + '</div>';
+        }).join('') + '<div id="sq-ph"></div>' : '<div style="padding:20px;opacity:.7">Carga una canción en la secuencia (Herramientas → Secuencia) y espera a que esté lista.</div>';
+        const opts = (m) => {
+          let h = '<optgroup label="Diapositivas">' + sl.map((x, k) => '<option value="s:' + k + '"' + (m.s === k ? ' selected' : '') + '>' + esc(slideLabel(x) + ' · ' + clip(String(x.text || '').replace(/\s+/g, ' '), 22)) + '</option>').join('') + '</optgroup>';
+          h += '<optgroup label="Sin letra"><option value="clear"' + (m.s < 0 && kindOf(m) === 'clear' ? ' selected' : '') + '>Texto limpio (solo el fondo)</option><option value="logo"' + (m.s < 0 && kindOf(m) === 'logo' ? ' selected' : '') + '>Logo</option>' +
+            media.filter((x) => x.kind !== 'video').map((x) => '<option value="img:' + esc(x.id) + '"' + (m.m === x.id ? ' selected' : '') + '>Imagen: ' + esc(clip(x.name, 26)) + '</option>').join('') + '</optgroup>';
+          return h;
+        };
+        $d('sq-rows').innerHTML = marks.length ? marks.map((m, i) => {
+          const end = marks[i + 1] ? marks[i + 1].t : null;
+          return '<div class="rw" data-r="' + i + '" style="--c:' + colorOf(m) + '"><select class="pj-in sm" data-f="content" data-i="' + i + '">' + opts(m) + '</select>' +
+            (m.s < 0 ? '<input class="pj-in sm" data-f="name" data-i="' + i + '" value="' + esc(m.name || '') + '" maxlength="30" placeholder="Nombre (Intro…)" style="width:130px">' : '') +
+            '<label>De <input class="pj-in sm" type="number" step="0.1" min="0" data-f="t" data-i="' + i + '" value="' + m.t + '"></label><button class="pj-btn sm" data-act="here" data-i="' + i + '" title="Poner el inicio donde está la secuencia">⏱</button>' +
+            '<label>a <input class="pj-in sm" type="number" step="0.1" min="0" data-f="e" data-i="' + i + '" value="' + (end == null ? r2(dur) : end) + '"' + (end == null ? ' disabled' : '') + '></label>' + (end == null ? '' : '<button class="pj-btn sm" data-act="hereE" data-i="' + i + '" title="Poner el final donde está la secuencia">⏱</button>') +
+            '<button class="pj-btn sm" data-act="go" data-i="' + i + '" title="Mover la secuencia al inicio de este tramo">↦</button><button class="pj-btn sm" data-act="play" data-i="' + i + '" title="Escuchar desde 2 s antes">▶</button>' +
+            '<button class="pj-btn sm" data-act="del" data-i="' + i + '" aria-label="Quitar este corte">✕</button></div>';
+        }).join('') : '<div class="pj-empty">Aún no hay cortes. Mueve la secuencia a donde empieza la primera diapositiva y toca «Cortar aquí», o usa «Repartir parejo» para empezar con un borrador.</div>';
+        const bgv = s.data && s.data.bg ? (s.data.bg.mediaId ? 'm:' + s.data.bg.mediaId : s.data.bg.preset ? 'p:' + s.data.bg.preset : '') : '';
+        $d('sqd-bg').innerHTML = '<option value="">Fondo general (el de Ajustes)</option>' + (fx.length ? '<optgroup label="Animados">' + fx.map((f) => '<option value="p:' + esc(f.id) + '"' + (bgv === 'p:' + f.id ? ' selected' : '') + '>' + esc(f.name) + '</option>').join('') + '</optgroup>' : '') +
+          '<optgroup label="Media">' + media.map((x) => '<option value="m:' + esc(x.id) + '"' + (bgv === 'm:' + x.id ? ' selected' : '') + '>' + (x.kind === 'video' ? '🎞 ' : '🖼 ') + esc(clip(x.name, 28)) + '</option>').join('') + '</optgroup>';
+        const vid = s.data && s.data.video ? s.data.video.m : '';
+        $d('sqd-video').innerHTML = '<option value="">— Sin video —</option>' + media.filter((x) => x.kind === 'video').map((x) => '<option value="' + esc(x.id) + '"' + (vid === x.id ? ' selected' : '') + '>🎞 ' + esc(clip(x.name, 30)) + '</option>').join('');
+        $d('sqd-voff').value = s.data && s.data.video ? s.data.video.off || 0 : 0;
+        dlg.querySelectorAll('input[name=sqd-mode]').forEach((r) => { r.checked = r.value === ((s.data && s.data.mode) || 'slides'); });
+      }
+      const ph = dlg.querySelector('#sq-ph');
+      if (ph && dur) ph.style.left = (Math.min(1, s.seq.pos / dur) * 100) + '%';
+      bar.querySelectorAll('.sg').forEach((el) => el.classList.toggle('cur', Number(el.dataset.i) === cur));
+      dlg.querySelectorAll('#sq-rows .rw').forEach((el) => el.classList.toggle('cur', Number(el.dataset.r) === cur));
+    }
+
+    // ---------- Panel de la consola (pestaña «Secuencia») ----------
     function mount(el) {
       el.innerHTML =
         '<p class="pj-help" id="sq-line" style="margin-top:0"></p>' +
-        '<label class="pj-chk"><input type="checkbox" id="sq-follow"> Las diapositivas siguen a la secuencia</label>' +
-        '<label class="pj-inl" style="margin-top:8px">Adelanto (pantalla) <input type="range" id="sq-lead" min="0" max="150" value="25"> <output id="sq-lead-v">0.25 s</output></label>' +
-        '<label class="pj-inl">Adelanto extra (músicos) <input type="range" id="sq-stage" min="0" max="800" value="0"> <output id="sq-stage-v">0 s</output></label>' +
-        '<label class="pj-inl">Reacción al grabar <input type="range" id="sq-react" min="0" max="150" value="30"> <output id="sq-react-v">0.30 s</output></label>' +
-        '<p class="pj-help">Adelanto: la letra aparece un poco antes del segundo marcado. Músicos: la vista de escenario va ese tiempo extra más adelantada. Reacción: se resta al grabar (lo que tardas en pulsar).</p>' +
-        '<div class="pj-row"><button class="pj-btn sm primary" id="sq-rec" type="button">● Grabar tiempos</button>' +
-        '<button class="pj-btn sm" id="sq-save" type="button" hidden>■ Terminar y guardar</button>' +
-        '<button class="pj-btn sm" id="sq-cancel" type="button" hidden>Cancelar</button>' +
-        '<button class="pj-btn sm danger" id="sq-clear" type="button">Borrar tiempos</button></div>' +
-        '<p class="pj-help" id="sq-help"></p>' +
+        '<label class="pj-chk"><input type="checkbox" id="sq-follow"> Las letras siguen a la secuencia</label>' +
+        '<div class="pj-row" style="margin-top:8px"><button class="pj-btn sm primary" id="sq-edit" type="button">🎞 Abrir editor de tiempos</button></div>' +
         '<div class="pj-h">Ir a (en vivo)</div><div class="pj-row" id="sq-go" style="flex-wrap:wrap"></div>' +
         '<div class="pj-row"><select class="pj-in" id="sq-after" aria-label="Al terminar esta parte ir a"></select></div>' +
-        '<div class="pj-h">Parte sin letra</div>' +
-        '<div class="pj-row"><input class="pj-in" id="sq-blank-name" type="text" maxlength="30" placeholder="Intro, Puente, Solo…"><button class="pj-btn sm" id="sq-blank" type="button">+ Marcar aquí</button></div>' +
-        '<div class="pj-h">Tiempos guardados de esta canción</div><ul class="pj-list" id="sq-marks" style="max-height:34vh"></ul>' +
-        '<div class="pj-row"><button class="pj-btn sm" id="sq-exp" type="button">Exportar tiempos</button><button class="pj-btn sm" id="sq-imp" type="button">Importar…</button><input id="sq-imp-file" type="file" accept=".json,application/json" hidden></div>' +
-        '<p class="pj-help">Funciona con canciones de la <b>biblioteca</b>. En una parte sin letra se muestra el logo (o la imagen que elijas en su fila). Si cambias las líneas por diapositiva en Ajustes, hay que grabar otra vez.</p>';
+        '<div class="pj-h">Tiempos</div>' +
+        '<label class="pj-inl">Adelanto (pantalla) <input type="range" id="sq-lead" min="0" max="150" value="25"> <output id="sq-lead-v">0.25 s</output></label>' +
+        '<label class="pj-inl">Adelanto extra (músicos) <input type="range" id="sq-stage" min="0" max="800" value="0"> <output id="sq-stage-v">0 s</output></label>' +
+        '<label class="pj-inl">Reacción al grabar <input type="range" id="sq-react" min="0" max="150" value="30"> <output id="sq-react-v">0.30 s</output></label>' +
+        '<p class="pj-help">Adelanto: la letra aparece un poco antes del corte. Músicos: el escenario va ese tiempo extra más adelantado. Reacción: se resta al grabar tapeando.</p>' +
+        '<details><summary>Grabar tapeando (otra forma)</summary><div class="pj-row" style="margin-top:6px"><button class="pj-btn sm primary" id="sq-rec" type="button">● Grabar</button>' +
+        '<button class="pj-btn sm" id="sq-save" type="button" hidden>■ Terminar y guardar</button><button class="pj-btn sm" id="sq-cancel" type="button" hidden>Cancelar</button></div>' +
+        '<p class="pj-help" id="sq-help"></p></details>' +
+        '<div class="pj-row" style="margin-top:8px"><button class="pj-btn sm" id="sq-exp" type="button">Exportar tiempos</button><button class="pj-btn sm" id="sq-imp" type="button">Importar…</button><input id="sq-imp-file" type="file" accept=".json,application/json" hidden></div>' +
+        '<p class="pj-help">Los tiempos se guardan en Google Sheets (con el modo administrador activo) y se cargan solos en otras computadoras. Funciona con canciones de la <b>biblioteca</b>.</p>';
       const $ = (id) => el.querySelector('#' + id);
-      const curId = () => { const s = status(); return s.seq ? s.seq.id : null; };
       $('sq-follow').onchange = (e) => setFollow(e.target.checked);
+      $('sq-edit').onclick = openEditor;
       $('sq-lead').oninput = (e) => setLead(Number(e.target.value) / 100);
       $('sq-stage').oninput = (e) => setStageLead(Number(e.target.value) / 100);
       $('sq-react').oninput = (e) => setReaction(Number(e.target.value) / 100);
       $('sq-rec').onclick = () => startRec();
       $('sq-save').onclick = () => stopRec(true);
       $('sq-cancel').onclick = () => stopRec(false);
-      $('sq-clear').onclick = () => { if (confirm('¿Borrar los tiempos de esta canción?')) clearMarks(); };
-      $('sq-blank').onclick = () => { addBlank($('sq-blank-name').value); $('sq-blank-name').value = ''; };
       $('sq-go').addEventListener('click', (e) => { const b = e.target.closest('[data-go]'); if (b) jump(b.dataset.go); });
       $('sq-after').onchange = (e) => jumpAfter(e.target.value);
       $('sq-exp').onclick = () => {
@@ -378,23 +561,6 @@
       };
       $('sq-imp').onclick = () => $('sq-imp-file').click();
       $('sq-imp-file').onchange = (e) => { const f = e.target.files[0]; if (f) f.text().then(importData); e.target.value = ''; };
-      const marks = $('sq-marks');
-      marks.addEventListener('change', (e) => {
-        const id = curId(), t = e.target, i = t.dataset.i; if (!id || i == null) return;
-        if (t.dataset.f === 't') editMark(id, Number(i), { t: t.value });
-        else if (t.dataset.f === 's') editMark(id, Number(i), { s: t.value });
-        else if (t.dataset.f === 'name') editMark(id, Number(i), { name: t.value });
-        else if (t.dataset.f === 'm') editMark(id, Number(i), { m: t.value });
-      });
-      marks.addEventListener('click', (e) => {
-        const id = curId(), b = e.target.closest('button'); if (!id || !b) return;
-        const i = Number(b.dataset.i), d = cfg.songs[id], q = seq();
-        if (b.dataset.del != null) return delMark(id, Number(b.dataset.del));
-        if (!d || !d.marks[i]) return;
-        if (b.dataset.nudge) editMark(id, i, { t: d.marks[i].t + Number(b.dataset.nudge) });
-        else if (b.dataset.here) { if (q) editMark(id, i, { t: q.pos }); }
-        else if (b.dataset.play && MT()) { MT().seek(Math.max(0, d.marks[i].t - 2)); if (MT().play) MT().play(); }
-      });
 
       let lastSig = '';
       function paint() {
@@ -405,34 +571,20 @@
         $('sq-react').value = Math.round(s.reaction * 100); $('sq-react-v').textContent = s.reaction.toFixed(2) + ' s';
         const recOn = !!s.rec;
         $('sq-rec').hidden = recOn; $('sq-save').hidden = !recOn; $('sq-cancel').hidden = !recOn;
-        $('sq-clear').disabled = !s.data;
         if (!s.seq) line.textContent = '🎵 No hay ninguna canción cargada en la secuencia. Cárgala en Herramientas → Secuencia.';
         else line.textContent = '🎵 ' + (s.seq.title || 'Canción ' + s.seq.id) + (s.seq.playing ? ' · ▶ ' + fmt(s.seq.pos) : '') + ' · ' +
-          (recOn ? '● grabando: ' + s.rec.count + ' cambios' : s.data ? (s.outdated ? '⚠ tiempos de otra división de diapositivas' : '✓ ' + s.data.marks.length + ' marcas guardadas') : 'sin tiempos') +
-          (s.seq && !s.linked ? ' · ⚠ no está en la biblioteca' : '');
+          (recOn ? '● grabando: ' + s.rec.count + ' cambios' : s.data && s.data.marks.length ? (s.outdated ? '⚠ otra división de diapositivas' : '✓ ' + s.data.marks.length + ' cortes') : 'sin tiempos') +
+          (s.data && s.data.mode === 'video' ? ' · 🎞 video' : '') + (s.seq && !s.linked ? ' · ⚠ no está en la biblioteca' : '');
         $('sq-help').textContent = recOn
-          ? (s.rec.started ? 'Pasa las diapositivas (→ ↓ o el celular) justo cuando empieza cada parte. Al terminar, «Terminar y guardar».' : 'Listo: dale play a la secuencia (desde el principio) y empieza a pasar las diapositivas.')
-          : 'Para grabar: carga la canción en la secuencia, toca «Grabar tiempos», dale play y pasa las diapositivas. Luego afina cada tiempo en la lista.';
+          ? (s.rec.started ? 'Pasa las diapositivas justo cuando empieza cada parte. Al terminar, «Terminar y guardar».' : 'Listo: dale play a la secuencia desde el principio y empieza a pasar las diapositivas.')
+          : 'Carga la canción en la secuencia, toca «Grabar», dale play y pasa las diapositivas. Luego afina los cortes en el editor.';
         const secs = s.seq && s.data ? sections(s.seq.id) : [];
-        const labels = s.seq ? slideLabels(s.seq.id) : [], media = api.mediaList ? api.mediaList() : [];
-        const sig = JSON.stringify([s.seq && s.seq.id, s.data && s.data.marks, labels, media.length, secs.map((x) => x.name), s.queued]);
-        const busy = el.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName) && document.activeElement.id !== 'sq-blank-name' && !document.activeElement.id.match(/^sq-(follow|lead|stage|react)$/);
+        const sig = JSON.stringify([s.seq && s.seq.id, secs.map((x) => x.name), s.queued]);
+        const busy = el.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName) && !/^sq-(follow|lead|stage|react)$/.test(document.activeElement.id);
         if (sig !== lastSig && !busy) {
           lastSig = sig;
-          $('sq-go').innerHTML = secs.length ? secs.map((x) => '<button type="button" class="pj-btn sm" data-go="' + esc(x.name) + '">' + esc(x.name) + '</button>').join('') : '<span class="pj-help">Graba los tiempos para poder saltar a una parte.</span>';
+          $('sq-go').innerHTML = secs.length ? secs.map((x) => '<button type="button" class="pj-btn sm" data-go="' + esc(x.name) + '">' + esc(x.name) + '</button>').join('') : '<span class="pj-help">Cuando la canción tenga cortes podrás saltar a una parte.</span>';
           $('sq-after').innerHTML = '<option value="">Al terminar esta parte: seguir normal</option>' + secs.map((x) => '<option value="' + esc(x.name) + '"' + (x.name === s.queued ? ' selected' : '') + '>Al terminar esta parte ir a: ' + esc(x.name) + '</option>').join('');
-          const sl = s.seq ? slidesOfId(s.seq.id) : [];
-          const slideOpts = (cur) => '<option value="-1"' + (cur < 0 ? ' selected' : '') + '>— Sin letra (logo) —</option>' +
-            sl.map((x, k) => '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + esc(labels[k] + ' · ' + clip(String(x.text || '').replace(/\s+/g, ' '), 22)) + '</option>').join('');
-          const mediaOpts = (cur) => '<option value="">Logo</option>' + media.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === cur ? ' selected' : '') + '>' + esc(clip(x.name || x.id, 24)) + '</option>').join('');
-          marks.innerHTML = s.data ? s.data.marks.map((m, i) =>
-            '<li class="pj-song" style="flex-wrap:wrap;gap:4px"><select class="pj-in sm" data-f="s" data-i="' + i + '" style="flex:1 1 100%">' + slideOpts(m.s) + '</select>' +
-            (m.s < 0 ? '<input class="pj-in sm" data-f="name" data-i="' + i + '" value="' + esc(m.name || '') + '" maxlength="30" style="flex:1 1 90px" aria-label="Nombre"><select class="pj-in sm" data-f="m" data-i="' + i + '" style="flex:1 1 90px">' + mediaOpts(m.m || '') + '</select>' : '') +
-            '<input class="pj-in sm" type="number" step="0.1" min="0" data-f="t" data-i="' + i + '" value="' + m.t + '" aria-label="Segundo" style="width:78px">' +
-            '<button type="button" class="pj-btn sm" data-nudge="-0.5" data-i="' + i + '" title="0.5 s antes">−.5</button><button type="button" class="pj-btn sm" data-nudge="0.5" data-i="' + i + '" title="0.5 s después">+.5</button>' +
-            '<button type="button" class="pj-btn sm" data-here="1" data-i="' + i + '" title="Poner el tiempo en la posición actual de la secuencia">⏱ aquí</button>' +
-            '<button type="button" class="pj-btn sm" data-play="1" data-i="' + i + '" title="Escuchar desde 2 s antes">▶</button>' +
-            '<button type="button" class="pj-btn sm" data-del="' + i + '" aria-label="Quitar">✕</button></li>').join('') : '<li class="pj-empty">Aún no hay tiempos.</li>';
         }
         $('sq-go').querySelectorAll('[data-go]').forEach((b) => b.classList.toggle('primary', b.dataset.go === s.queued));
       }
@@ -443,11 +595,11 @@
     }
 
     return {
-      status, brief, setFollow, setLead, setStageLead, setReaction, startRec, stopRec, clearMarks, editMark, delMark, addBlank, mount,
-      sections, jump, jumpAfter, exportData, importData, pullRemote,
+      status, brief, setFollow, setLead, setStageLead, setReaction, startRec, stopRec, clearMarks, editMark, delMark, cutHere, spread, mount, openEditor,
+      sections, jump, jumpAfter, exportData, importData, pullRemote, setData,
       isFollowing: () => !!cfg.follow, isRecording: () => !!rec, marksOf: (id) => (cfg.songs[id] ? cfg.songs[id].marks.slice() : []),
       onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-      destroy() { if (tk) tk.stop(); if (offChange) offChange(); }
+      destroy() { if (tk) tk.stop(); if (offChange) offChange(); clearLive(); }
     };
   }
 
