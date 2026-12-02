@@ -9,7 +9,7 @@
  *   si no hay red, o tarda más de 3 s, se usa la copia guardada.
  * - Al cambiar este archivo, sube el número de SHELL (v3, v4…).
  */
-const SHELL = 'alabanza-shell-v9';
+const SHELL = 'alabanza-shell-v10';
 const FILES = [
   './', 'index.html', 'styles.css',
   'theme.js', 'music.js', 'ui.js', 'audio-core.js', 'database.js',
