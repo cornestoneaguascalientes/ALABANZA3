@@ -691,6 +691,16 @@
     }
     lastList = {};
     list.forEach((s) => { lastList[s.id] = s; });
+    // Aunque el setlist del día solo tenga algunas, TODAS las canciones con secuencia se pueden cargar (desde el celular)
+    if (window.Database && Database.isLoaded()) {
+      const have = (x) => lastList[x.id];
+      Database.getAllSongs().forEach((x) => {
+        if (have(x)) return;
+        const c = sequenceFor(x) || catalog[String(x.id)];
+        if (!c && !parseItem(x.sequence)) return;
+        lastList[x.id] = entryFor(currentDate(), { id: Number(x.id), title: x.title, originalKey: x.originalKey }, c, '');
+      });
+    }
     const keep = song ? String(song.id) : '';
     sel.innerHTML = '<option value="">' + (list.length ? 'Elige una canción…' : 'No hay secuencias configuradas') + '</option>' +
       list.map((s) => '<option value="' + s.id + '"' + (String(s.id) === keep ? ' selected' : '') + '>' + esc(s.title) + '</option>').join('');
