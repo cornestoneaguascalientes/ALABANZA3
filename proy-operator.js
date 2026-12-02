@@ -955,6 +955,7 @@
         mediaList: () => ui.media,
         mediaItem: (r) => Items.media(r),
         fxList: () => (P.Render.Fx && P.Render.Fx.list) || [],
+        timeSig: (id) => { const s = Database.getSongById(id); return s ? s.timeSig : '4/4'; },
         saveRemote: (id, data) => Database.saveTimes(id, data),
         loadRemote: () => Database.getTimes()
       });
