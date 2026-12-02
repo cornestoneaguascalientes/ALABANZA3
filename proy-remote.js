@@ -533,6 +533,28 @@
       while (list.length && byteLen(JSON.stringify(msg)) > 3700) { list = list.slice(0, Math.max(0, list.length - 3)); msg.items = list; }
       send(msg);
     }
+    // ---------- Versión de la Biblia y canciones de la biblioteca (desde el celular) ----------
+    function sendBv() {
+      if (!api.bibleVersions) return;
+      const b = api.bibleVersions();
+      let list = b.list.map((v) => ({ id: v.id, s: clip(v.short, 10), n: clip(v.name, 26) }));
+      const msg = { t: 'bv', list, sel: b.sel };
+      while (list.length > 1 && byteLen(JSON.stringify(msg)) > 3700) { list = list.slice(0, list.length - 2); msg.list = list; }
+      send(msg);
+    }
+    function sendLib(q) {
+      if (!api.libList) return;
+      const items = api.libList(q).map((x) => [x.id, clip(x.title, 48), x.key, x.seq]);
+      if (isDirect()) {
+        send({ t: 'lib', reset: 1, q, total: items.length });
+        for (let i = 0; i < items.length; i += 40) send({ t: 'lib', items: items.slice(i, i + 40) });
+        return;
+      }
+      let list = items.slice(0, 60);                            // por ntfy: lo que quepa (buscando se encuentra el resto)
+      const msg = { t: 'lib', reset: 1, q, total: items.length, items: list };
+      while (list.length && byteLen(JSON.stringify(msg)) > 3700) { list = list.slice(0, Math.max(0, list.length - 4)); msg.items = list; }
+      send(msg);
+    }
     const ups = {};
     /** Foto del celular, en pedazos (solo por conexión directa). Se guarda en Media y, si se pidió, se proyecta */
     function mediaUp(m) {
@@ -585,6 +607,15 @@
           case 'bible': { const r = api.bible(String(m.q || ''), m.mode === 'project' ? 'project' : 'stage'); if (r && r.error) note(r.error, true); else push(true); break; }
           case 'bibleMore': api.bibleMore(); break;
           case 'media.list': sendMedia(); break;
+          case 'bible.opts': sendBv(); break;
+          case 'bible.ver': if (api.setBibleVersion) api.setBibleVersion(Number(m.i), String(m.id || '').slice(0, 80)); sendBv(); push(true); break;
+          case 'lib.list': sendLib(String(m.q || '').slice(0, 40)); break;
+          case 'lib.show': { const r = api.libShow ? api.libShow(Number(m.id)) : null; if (r && r.error) note(r.error, true); else push(true); break; }
+          case 'lib.seq': {
+            const M = root.Multitrack && root.Multitrack.remote;
+            if (M && M.load && M.load(String(Number(m.id)))) { musicWantAt = Date.now(); note('Cargando la secuencia…'); push(true); } else note('Esa canción no tiene secuencia', true);
+            break;
+          }
           case 'media.show': { const r = api.mediaShow ? api.mediaShow(String(m.id || '').slice(0, 80)) : null; if (r && r.error) note(r.error, true); else push(true); break; }
           case 'media.up': mediaUp(m); break;
           default: break;
