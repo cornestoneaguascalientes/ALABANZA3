@@ -89,6 +89,11 @@
     .bpmrow { display: grid; grid-template-columns: 1fr 1fr 1.4fr 1fr 1fr; gap: 6px; margin-top: 8px; align-items: center; }
     .bpmrow .bv { text-align: center; font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; }
     .stagebox { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--green); border-radius: 12px; }
+    .lrow { display: flex; gap: 6px; margin: 4px 0; }
+    .lrow .ltitle { flex: 1; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid #555; background: transparent; color: inherit; font: inherit; }
+    .lrow .ltitle small { opacity: .65; }
+    .lrow .lseq { width: 52px; border-radius: 10px; border: 1px solid #555; background: transparent; font-size: 20px; }
+    #lq { width: 100%; box-sizing: border-box; }
     .mgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
     .mtile { position: relative; aspect-ratio: 16 / 9; border-radius: 8px; border: 1px solid #555; background: #222 center / cover no-repeat; color: #fff; font-size: 11px; overflow: hidden; padding: 0; text-align: left; }
     .mtile span { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,.62); padding: 2px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -122,6 +127,7 @@
       <button class="tab" data-p="cuenta" type="button">Cuenta</button>
       <button class="tab" data-p="escenario" type="button">Escenario</button>
       <button class="tab" data-p="musica" type="button">Música</button>
+      <button class="tab" data-p="canciones" type="button">Canciones</button>
       <button class="tab" data-p="media" type="button">Media</button>
     </div>
 
@@ -141,7 +147,15 @@
       <div class="mgrid" id="md-grid"></div>
     </div>
 
+    <div class="panel" id="p-canciones">
+      <input id="lq" type="search" placeholder="Buscar por título o letra…" autocomplete="off" enterkeyhint="search">
+      <label class="help" style="display:block;margin:6px 0"><input type="checkbox" id="lq-seq"> Solo las que tienen secuencia</label>
+      <p class="help" id="lq-info"></p>
+      <div id="lq-list"></div>
+    </div>
+
     <div class="panel" id="p-biblia">
+      <div class="two"><label class="help">Versión<select class="sel" id="bv0"></select></label><label class="help">2.ª versión<select class="sel" id="bv1"></select></label></div>
       <input id="bq" type="text" placeholder="Ej. Juan 3:16  ·  Sal 23 1-4" autocomplete="off" autocapitalize="off" enterkeyhint="go">
       <div class="two"><button class="btn" id="b-bstage" type="button">👁 Ver previa</button><button class="btn primary" id="b-bgo" type="button">Proyectar</button></div>
       <div class="stagebox" id="stagebox" hidden><div class="lab" id="stage-t"></div><div class="txt small" id="stage-x"></div>
@@ -271,6 +285,39 @@
     }
     function cmd(obj) { buzz(); return send(obj); }
 
+    // ---- versión de la Biblia
+    var BV = null;
+    function paintBv() {
+      if (!BV) return;
+      [0, 1].forEach(function (i) {
+        var sel = $('bv' + i), cur = BV.sel[i] || '';
+        sel.textContent = '';
+        if (i === 1) { var o = document.createElement('option'); o.value = ''; o.textContent = '(ninguna)'; sel.appendChild(o); }
+        BV.list.forEach(function (v) { var o = document.createElement('option'); o.value = v.id; o.textContent = v.s + ' · ' + v.n; sel.appendChild(o); });
+        sel.value = cur;
+        if (sel.value !== cur && cur) { var x = document.createElement('option'); x.value = cur; x.textContent = cur; sel.appendChild(x); sel.value = cur; }
+      });
+    }
+    function onBv(m) { BV = m; paintBv(); }
+    // ---- canciones de la biblioteca (todas, aunque no estén en el setlist)
+    var LIB = [], libTotal = 0, libQ = '', libT = null;
+    function paintLib() {
+      var only = $('lq-seq').checked, box = $('lq-list');
+      var rows = LIB.filter(function (x) { return !only || x[3]; });
+      box.innerHTML = rows.map(function (x) {
+        var t = String(x[1]).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+        return '<div class="lrow" data-id="' + x[0] + '"><button type="button" class="ltitle" data-a="show"><b>' + t + '</b><small> ' + String(x[2] || '') + '</small></button>' + (x[3] ? '<button type="button" class="lseq" data-a="seq" aria-label="Cargar la secuencia">🎵</button>' : '') + '</div>';
+      }).join('');
+      $('lq-info').textContent = !LIB.length ? (libTotal === 0 && libQ ? 'No se encontró nada.' : 'Cargando…') :
+        rows.length + (only ? ' con secuencia' : ' canciones') + (libTotal > LIB.length ? ' (de ' + libTotal + ' — escribe para buscar las demás)' : '') + '. Toca el título para proyectar la letra, 🎵 para cargar su secuencia.';
+    }
+    function onLib(m) {
+      if (m.reset) { LIB = []; libTotal = m.total || 0; }
+      if (m.items) LIB = LIB.concat(m.items);
+      paintLib();
+    }
+    function libRefresh() { send({ a: 'lib.list', q: libQ }, { silent: true }); }
+
     // ---- media
     var MD = [], mdTotal = 0, mdNoThumb = false;
     function paintMedia() {
@@ -320,6 +367,8 @@
       if (m.t === 'r') { onSignal(m, raw); return; }
       if (m.t === 'n') { toast(m.text, m.err); return; }
       if (m.t === 'media') { onMedia(m); return; }
+      if (m.t === 'bv') { onBv(m); return; }
+      if (m.t === 'lib') { onLib(m); return; }
       if (m.t === 'm') { MS = m; mRecv = Date.now(); liveAt = Date.now(); paintMusic(); maybeDirect(); return; }
       if (m.t !== 's') return;
       S = m; recvAt = Date.now();
@@ -573,6 +622,15 @@
     $('b-cdgo').onclick = function () { cmd({ a: 'cdStart', min: Number($('cd-min').value) || 0, label: $('cd-label').value }); };
     $('b-cdstop').onclick = function () { cmd({ a: 'cdStop' }); };
     $('b-smgo').onclick = function () { var v = $('sm').value.trim(); if (v) cmd({ a: 'stage', text: v }); };
+    $('lq').oninput = function () { clearTimeout(libT); libT = setTimeout(function () { libQ = $('lq').value.trim(); libRefresh(); }, 300); };
+    $('lq-seq').onchange = paintLib;
+    $('lq-list').onclick = function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      var id = Number(b.parentNode.getAttribute('data-id'));
+      cmd({ a: b.dataset.a === 'seq' ? 'lib.seq' : 'lib.show', id: id });
+    };
+    $('bv0').onchange = function (e) { cmd({ a: 'bible.ver', i: 0, id: e.target.value }); };
+    $('bv1').onchange = function (e) { cmd({ a: 'bible.ver', i: 1, id: e.target.value }); };
     $('md-grid').onclick = function (e) { var b = e.target.closest('.mtile'); if (b) cmd({ a: 'media.show', id: b.getAttribute('data-id') }); };
     $('md-ref').onclick = mdRefresh;
     $('md-up').onclick = function () { $('md-file').click(); };
@@ -585,6 +643,8 @@
       [].forEach.call(document.querySelectorAll('.panel'), function (x) { x.classList.toggle('on', x.id === 'p-' + b.dataset.p); });
       musicTab = b.dataset.p === 'musica';
       if (b.dataset.p === 'media') mdRefresh();
+      if (b.dataset.p === 'canciones') libRefresh();
+      if (b.dataset.p === 'biblia') send({ a: 'bible.opts' }, { silent: true });
       if (musicTab) send({ a: 'm.sync', m: 1 }, { silent: true });
     });
     $('redirect').onclick = function (e) {
