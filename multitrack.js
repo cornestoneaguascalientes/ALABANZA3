@@ -74,6 +74,9 @@
 
   let song = null, tracks = [], buffers = {}, duration = 0, ready = false, loadToken = 0;
   let playing = false, startedAt = 0, offset = 0, sources = {}, timer = null;
+  let pend = null;                  // salto programado: { when, to, old } (ver jumpAt)
+  let guideForce = false;           // silencia la guía por un momento (la pone seqsync al saltar a una parte distinta de la que anuncia)
+  const isGuide = (t) => LEFT_RE.test(t.name) && !/click/i.test(t.name);
   let seeking = false, downloading = false;
 
   // ---------- Preferencias (modo y faders por nombre de pista; mute/solo no se recuerdan) ----------
@@ -102,6 +105,7 @@
   function buildChannels() {
     ensureGraph();
     teardownChannels();
+    guideForce = false;
     tracks.forEach((t) => {
       const gain = ctx.createGain();
       const pan = ctx.createStereoPanner();
@@ -125,7 +129,7 @@
     tracks.forEach((t) => {
       const m = mix[t.id];
       if (!m || !nodes[t.id]) return;
-      const audible = anySolo ? m.solo : !m.mute;
+      const audible = (anySolo ? m.solo : !m.mute) && !(guideForce && isGuide(t));
       nodes[t.id].gain.gain.setTargetAtTime(audible ? m.vol : 0, now, 0.015);
       nodes[t.id].pan.pan.setTargetAtTime(mode === 'split' ? (t.out === 'L' ? -1 : 1) : 0, now, 0.015);
     });
@@ -370,7 +374,11 @@
   }
 
   // ---------- Transporte ----------
-  const position = () => (playing ? clamp(ctx.currentTime - startedAt, 0, duration) : offset);
+  function position() {
+    if (!playing) return offset;
+    if (pend && ctx.currentTime >= pend.when) { startedAt = pend.when - pend.to; pend = null; }   // el salto programado ya ocurrió
+    return clamp(ctx.currentTime - startedAt, 0, duration);
+  }
 
   function startSources(from) {
     const when = ctx.currentTime + CONFIG.START_DELAY;
@@ -387,10 +395,94 @@
   }
 
   function stopSources() {
+    if (pend) { Object.keys(pend.old).forEach((k) => { try { pend.old[k].stop(); pend.old[k].disconnect(); } catch (e) { /* noop */ } }); pend = null; }
     Object.keys(sources).forEach((k) => {
       try { sources[k].stop(); sources[k].disconnect(); } catch (e) { /* noop */ }
     });
     sources = {};
+  }
+
+  // ---------- Rejilla del click: dónde caen los tiempos y los compases (se lee de la pista Click de la propia secuencia) ----------
+  let gridCache = null;
+  function analyzeClick(buf) {
+    const sr = buf.sampleRate, n = buf.length, chs = [];
+    for (let c = 0; c < buf.numberOfChannels; c++) chs.push(buf.getChannelData(c));
+    const at = (i) => { let m = 0; for (let c = 0; c < chs.length; c++) { const v = Math.abs(chs[c][i]); if (v > m) m = v; } return m; };
+    let peak = 0;
+    for (let i = 0; i < n; i += 4) { const v = at(i); if (v > peak) peak = v; }
+    if (peak < 0.01) return null;
+    const thr = peak * 0.25, gap = Math.floor(sr * 0.08), look = Math.floor(sr * 0.03), beats = [];
+    for (let i = 0; i < n; i += 8) {
+      if (at(i) <= thr) continue;
+      let s = Math.max(0, i - 8);
+      while (s < i && at(s) <= thr) s++;               // primera muestra que pasa el umbral = inicio del clic
+      const end = Math.min(n, s + look);
+      let pk = 0;
+      for (let j = s; j < end; j++) { const v = at(j); if (v > pk) pk = v; }
+      beats.push({ t: s / sr, a: pk });
+      i = end + gap;
+    }
+    if (beats.length < 4) return null;
+    const amps = beats.map((b) => b.a).sort((x, y) => x - y);
+    const lo = amps[Math.floor(amps.length * 0.1)], hi = amps[Math.floor(amps.length * 0.9)];
+    const accent = hi / Math.max(lo, 1e-6) > 1.25, mid = (lo + hi) / 2;
+    const iv = []; for (let i = 1; i < beats.length; i++) iv.push(beats[i].t - beats[i - 1].t);
+    iv.sort((x, y) => x - y);
+    return { beats: beats.map((b) => b.t), down: accent ? beats.filter((b) => b.a > mid).map((b) => b.t) : null, accent, bpm: Math.round(60 / iv[iv.length >> 1]) };
+  }
+  function gridInfo() {
+    const t = tracks.find((x) => /click/i.test(x.name) && buffers[x.id]);
+    if (!t) return null;
+    const buf = buffers[t.id];
+    if (!gridCache || gridCache.buf !== buf) { let g = null; try { g = analyzeClick(buf); } catch (e) { /* noop */ } gridCache = { buf, g }; }
+    return gridCache.g;
+  }
+  /** Lista de tiempos: 'beat' = cada clic; 'bar' = el 1 de cada compás (por el acento del click; si no hay acento, cada bpb clics) */
+  function gridList(kind, bpb) {
+    const g = gridInfo();
+    if (!g) return null;
+    if (kind === 'beat') return g.beats;
+    if (g.down && g.down.length > 1) return g.down;
+    const b = Math.max(1, Math.round(bpb) || 4);
+    return g.beats.filter((_, i) => i % b === 0);
+  }
+  function nearestIn(list, t) {
+    let lo = 0, hi = list.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] < t) lo = mid + 1; else hi = mid; }
+    return lo > 0 && Math.abs(list[lo - 1] - t) <= Math.abs(list[lo] - t) ? list[lo - 1] : list[lo];
+  }
+  const snap = (t, kind, bpb) => { const l = gridList(kind, bpb); return l && l.length ? nearestIn(l, t) : t; };
+  function nextBar(t, bpb) {
+    const l = gridList('bar', bpb);
+    if (!l) return null;
+    for (let i = 0; i < l.length; i++) if (l[i] >= t) return l[i];
+    return null;
+  }
+  /**
+   * Salto sin hueco: cuando el audio llegue al segundo `from`, todas las pistas siguen desde `to`, a la misma muestra.
+   * (seek() arranca 0.15 s después de pedirlo; esto no tiene ese retraso, así el click y la banda siguen parejos.)
+   * Devuelve false si `from` ya pasó o casi: entonces hay que elegir otro punto.
+   */
+  function jumpAt(from, to) {
+    if (!ready || !playing) { seek(to); return true; }
+    position();                                                    // por si había otro salto ya cumplido
+    const when = startedAt + from;
+    if (pend || when < ctx.currentTime + 0.03) return false;
+    to = clamp(to, 0, Math.max(0, duration - 0.1));
+    const old = sources, fresh = {};
+    tracks.forEach((t) => {
+      if (!buffers[t.id]) return;
+      const s = ctx.createBufferSource();
+      s.buffer = buffers[t.id];
+      s.connect(nodes[t.id].gain);
+      s.start(when, to);
+      fresh[t.id] = s;
+      if (old[t.id]) { try { old[t.id].stop(when); } catch (e) { /* noop */ } }
+    });
+    sources = fresh;
+    pend = { when, to, old };
+    setTimeout(() => { Object.keys(old).forEach((k) => { try { old[k].disconnect(); } catch (e) { /* noop */ } }); }, Math.max(0, (when - ctx.currentTime) * 1000) + 400);
+    return true;
   }
 
   async function play() {
@@ -1040,10 +1132,15 @@
     mute: toggleMute, solo: toggleSolo, pitch: nudge, mode: setMode, play, pause, stop,
     seekFraction(f) { if (ready && duration) seek(clamp(f, 0, 1) * duration); }
   };
+  const gridSummary = () => { const g = gridInfo(); return g ? { beats: g.beats.length, bars: gridList('bar', 4).length, accent: g.accent, bpm: g.bpm } : null; };
 
   window.Multitrack = {
     remote: remoteApi,
     setCatalog, play, pause, stop, seek, setMode, downloadSetlist,
+    /** Rejilla del click y salto sin hueco (los usa proy-seqsync.js) */
+    grid: gridSummary, snap, nextBar, jumpAt,
+    hasGuide: () => tracks.some(isGuide),
+    guideMute: (on) => { guideForce = !!on; applyMix(); },
     /** Multitrack.setPreload({ ahead: 2, budgetMB: 6000 }): cuántas siguientes precargar y cuánta memoria permitir */
     setPreload: (o) => { if (o && o.ahead >= 0) CONFIG.PRELOAD_AHEAD = Math.min(4, Math.floor(o.ahead)); if (o && o.budgetMB >= 0) CONFIG.BUDGET_MB = o.budgetMB; if (ready) { trimCache(); schedulePreload(); } },
     cacheInfo: () => ({ cached: [...cache.keys()], loading: inflight ? inflight.key : null, mb: Math.round(cachedBytes() / 1048576) }),
