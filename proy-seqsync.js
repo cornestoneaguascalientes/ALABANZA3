@@ -23,7 +23,7 @@
 
   const Proy = root.Proy = root.Proy || {};
   const KEY = 'alabanza.seqsync.v1';
-  const DEF = { follow: false, lead: 0.25, stageLead: 0, reaction: 0.3, songs: {} };
+  const DEF = { follow: false, lead: 0.25, stageLead: 0, reaction: 0.3, jumpMode: 'bar', snap: true, muteGuide: true, songs: {} };
   const KINDS = { clear: 'Texto limpio', logo: 'Logo', img: 'Imagen' };
   const KCOL = { clear: '#4a4a4a', logo: '#6b6b6b', img: '#8e4ec6' };
   const r2 = (n) => Math.round(n * 100) / 100;
@@ -54,13 +54,45 @@
   function create(api) {
     const C = api.C;
     let cfg = loadCfg(), rec = null, applied = null, offChange = null, tk = null, msg = '', msgAt = 0;
-    let queued = null, prevIdx = null, lastPos = 0, stageOn = false, vs = null, vsOn = false, errAt = 0;
+    let queued = null, prevIdx = null, lastPos = 0, stageOn = false, vs = null, vsOn = false, errAt = 0, guideOn = false, guideT = null;
     const warned = {}, ncache = {}, listeners = new Set(), saveT = {};
     const songKey = (id) => 'lib-' + id;
     const emit = () => listeners.forEach((fn) => { try { fn(); } catch (e) { /* noop */ } });
     const say = (text, type) => { msg = text; msgAt = Date.now(); if (api.toast) api.toast(text, type); emit(); };
     const MT = () => root.Multitrack || null;
     const seq = () => { try { return MT() && MT().remote && MT().remote.quick ? MT().remote.quick() : null; } catch (e) { return null; } };
+
+    // ---------- Click de la secuencia (para caer en el compás) y guía ----------
+    /** Clics por compás de la canción (solo se usa si el click no marca el 1 con acento) */
+    function bpbOf(id) {
+      const m = String(api.timeSig ? api.timeSig(id) : '4/4').match(/^(\d+)\/(\d+)$/), n = m ? Number(m[1]) : 4, d = m ? Number(m[2]) : 4;
+      return d >= 8 && n > 3 && n % 3 === 0 ? n / 3 : n;
+    }
+    const gridInfo = () => { try { return MT() && MT().grid ? MT().grid() : null; } catch (e) { return null; } };
+    const snapT = (id, t, kind) => (MT() && MT().snap && gridInfo() ? MT().snap(t, kind, bpbOf(id)) : t);
+    /** La parte que la guía va a anunciar a continuación (la que sigue en la secuencia original) */
+    function naturalNext(id, d, idx) {
+      if (idx < 0 || !d.marks[idx]) return null;
+      const cur = secName(id, d.marks[idx]);
+      for (let k = idx + 1; k < d.marks.length; k++) { const n = secName(id, d.marks[k]); if (n !== cur) return n || null; }
+      return null;
+    }
+    /** Si saltamos a una parte distinta de la que la guía anuncia, se silencia la guía para que no diga algo que no va a pasar */
+    function guideHold(id, d, idx, targetName) {
+      if (!cfg.muteGuide || !MT() || !MT().guideMute || !MT().hasGuide || !MT().hasGuide()) return;
+      const nn = naturalNext(id, d, idx);
+      if (nn && nn !== targetName) { clearTimeout(guideT); MT().guideMute(true); guideOn = true; }
+    }
+    function guideRelease(ms) {
+      clearTimeout(guideT);
+      guideT = setTimeout(() => { if (guideOn && MT() && MT().guideMute) MT().guideMute(false); guideOn = false; }, Math.max(0, ms || 0));
+    }
+    function pickTarget(d, id, name, at) {
+      const cands = d.marks.filter((m) => secName(id, m) === name);
+      if (!cands.length) return null;
+      const before = cands.filter((m) => m.t <= at + 0.05);
+      return before.length ? before[before.length - 1] : cands[0];
+    }
 
     // ---------- Canción / diapositivas ----------
     function itemOf(id) {
@@ -200,7 +232,7 @@
     function cutHere(kind) {
       const q = seq();
       if (!q || !q.id) { say('Carga una canción en la secuencia.', 'error'); return; }
-      const d = cfg.songs[q.id], marks = d ? d.marks.map((m) => Object.assign({}, m)) : [], n = slidesOfId(q.id).length, pos = r2(q.pos);
+      const d = cfg.songs[q.id], marks = d ? d.marks.map((m) => Object.assign({}, m)) : [], n = slidesOfId(q.id).length, pos = r2(cfg.snap ? snapT(q.id, q.pos, 'beat') : q.pos);
       const idx = markIndexAt(marks, pos);
       let nu;
       if (kind === 'blank') nu = { t: pos, s: -1, k: 'clear' };
@@ -237,6 +269,14 @@
       setMarks(id, marks);
     }
     const delMark = (id, i) => { const d = cfg.songs[id]; if (!d) return; const marks = d.marks.slice(); marks.splice(i, 1); setMarks(id, marks); };
+    /** Mueve todos los cortes al clic más cercano */
+    function snapAll() {
+      const q = seq(); const d = q && cfg.songs[q.id];
+      if (!d || !d.marks.length) { say('Esta canción no tiene cortes.', 'error'); return; }
+      if (!gridInfo()) { say('No se detectó una pista de click en esta secuencia.', 'error'); return; }
+      setMarks(q.id, d.marks.map((m) => Object.assign({}, m, { t: snapT(q.id, m.t, 'beat') })));
+      say('Cortes ajustados al click.');
+    }
     function clearMarks(id) {
       id = id || (seq() && seq().id); if (!id) return;
       delete cfg.songs[id]; delete warned[id]; applied = null; persist(id); emit();
@@ -250,27 +290,48 @@
       d.marks.forEach((m) => { const n = secName(id, m); if (n && !seen.has(n)) seen.set(n, m.t); });
       return [...seen.entries()].map(([name, first]) => ({ name, first })).sort((a, b) => a.first - b.first);
     }
+    /** Muestra la parte de destino cuando el audio ya saltó (o está por saltar) */
+    function showLanded(id, d, m) {
+      const q = seq();
+      if (!q || q.id !== id || Math.abs(q.pos - m.t) > 4) return;      // solo si la secuencia de verdad está ahí (el salto pudo cancelarse)
+      if (d.mode !== 'video') showMark(id, m);
+      applied = { id, idx: d.marks.indexOf(m) }; prevIdx = applied.idx;
+    }
     function jump(name, fromQueue) {
       const q = seq();
       if (!q || !q.id || !q.ready) { say('No hay secuencia lista.', 'error'); return false; }
       const d = cfg.songs[q.id];
       if (!d) { say('Esta canción no tiene tiempos.', 'error'); return false; }
-      const cands = d.marks.filter((m) => secName(q.id, m) === name);
-      if (!cands.length) { say('«' + name + '» no tiene tiempo marcado.', 'error'); return false; }
-      const before = cands.filter((m) => m.t <= q.pos + 0.05);
-      const m = before.length ? before[before.length - 1] : cands[0];
+      const m = pickTarget(d, q.id, name, q.pos);
+      if (!m) { say('«' + name + '» no tiene tiempo marcado.', 'error'); return false; }
       if (!MT() || !MT().seek) return false;
-      MT().seek(m.t);
-      if (d.mode !== 'video') showMark(q.id, m);
-      applied = { id: q.id, idx: d.marks.indexOf(m) };
-      prevIdx = applied.idx; lastPos = m.t;
-      if (!fromQueue) say('Saltó a «' + name + '» (' + fmt(m.t) + ')');
+      const g = gridInfo(), bpb = bpbOf(q.id), to = g ? MT().snap(m.t, 'bar', bpb) : m.t;     // el destino cae en el 1 del compás
+      const idxNow = markIndexAt(d.marks, q.pos + cfg.lead);
+      // Con la secuencia sonando: sale en el próximo compás y cae en el 1 de la otra parte, sin hueco (el click sigue parejo)
+      if (!fromQueue && q.playing && g && cfg.jumpMode === 'bar' && MT().jumpAt) {
+        const from = MT().nextBar(q.pos + 0.35, bpb);
+        if (from != null && from < q.dur - 1 && MT().jumpAt(from, to)) {
+          guideHold(q.id, d, idxNow, name); guideRelease((from - q.pos) * 1000 + 2500);
+          setTimeout(() => showLanded(q.id, d, m), Math.max(0, (from - q.pos - cfg.lead) * 1000));
+          say('Saltará a «' + name + '» en el próximo compás (en ' + (from - q.pos).toFixed(1) + ' s)');
+          emit();
+          return true;
+        }
+      }
+      // Al instante (o sin click detectado): la secuencia reanuda a los ~0.15 s
+      MT().seek(to);
+      if (!fromQueue) { guideHold(q.id, d, idxNow, name); guideRelease(3000); }
+      showLanded(q.id, d, m);
+      lastPos = to;
+      if (!fromQueue) say('Saltó a «' + name + '» (' + fmt(to) + ')' + (g ? '' : ' · sin click detectado: no se alinea al compás'));
       emit();
       return true;
     }
     function jumpAfter(name) {
-      const q = seq();
+      const q = seq(), d = q && q.id ? cfg.songs[q.id] : null;
       queued = name && q && q.id ? { id: q.id, name } : null;
+      if (queued && d) guideHold(q.id, d, markIndexAt(d.marks, q.pos + cfg.lead), name);
+      else guideRelease(0);
       say(queued ? 'Al terminar esta parte irá a «' + name + '».' : 'Salto cancelado.');
       emit();
     }
@@ -278,6 +339,7 @@
     // ---------- Seguir ----------
     function clearLive() {
       applied = null; prevIdx = null;
+      if (guideOn) guideRelease(0);
       if (stageOn && C.setStage) { C.setStage(null); stageOn = false; }
       if (vsOn && C.setVideoSync) { C.setVideoSync(null); vsOn = false; vs = null; }
     }
@@ -314,6 +376,25 @@
       const idx = markIndexAt(d.marks, q.pos + cfg.lead);
       const natural = q.playing && Math.abs(q.pos - lastPos) < 0.6;
       lastPos = q.pos;
+      if (idx >= 0 && queued && queued.id === q.id && q.playing && MT() && MT().jumpAt && gridInfo()) {
+        // Salto armado: se programa unos instantes ANTES del cambio de parte para que caiga exacto en el compás
+        const cur = secName(q.id, d.marks[idx]);
+        let k = idx + 1;
+        while (k < d.marks.length && secName(q.id, d.marks[k]) === cur) k++;
+        if (k < d.marks.length) {
+          const bpb = bpbOf(q.id), from = MT().snap(d.marks[k].t, 'bar', bpb), until = from - q.pos;
+          if (until < 0.7 && until > 0.06) {
+            const tm = pickTarget(d, q.id, queued.name, from);
+            if (tm && MT().jumpAt(from, MT().snap(tm.t, 'bar', bpb))) {
+              const name = queued.name; queued = null; prevIdx = idx;
+              guideRelease(until * 1000 + 2500);
+              setTimeout(() => showLanded(q.id, d, tm), Math.max(0, (until - cfg.lead) * 1000));
+              say('Volverá a «' + name + '» sin perder el compás.');
+              return;
+            }
+          }
+        }
+      }
       if (idx >= 0 && queued && queued.id === q.id && natural && prevIdx != null && idx > prevIdx &&
         secName(q.id, d.marks[idx]) !== secName(q.id, d.marks[prevIdx])) {
         const name = queued.name; queued = null;
@@ -349,6 +430,7 @@
         follow: !!cfg.follow, lead: cfg.lead, stageLead: cfg.stageLead, reaction: cfg.reaction,
         rec: rec ? { count: rec.marks.length, started: rec.started } : null,
         seq: q && q.id ? { id: q.id, title: q.title, playing: q.playing, pos: q.pos, ready: q.ready, dur: q.dur } : null,
+        jumpMode: cfg.jumpMode, snap: cfg.snap, muteGuide: cfg.muteGuide, grid: gridInfo(), hasGuide: !!(MT() && MT().hasGuide && MT().hasGuide()),
         data: d || null, n, linked: n > 0, outdated: !!(d && n && d.n && d.n !== n), queued: queued && q && queued.id === q.id ? queued.name : ''
       };
     }
@@ -368,6 +450,7 @@
       emit();
     }
     const setNum = (k, max) => (v) => { cfg[k] = Math.max(0, Math.min(max, Number(v) || 0)); saveCfg(cfg); emit(); };
+    const setOpt = (k, v) => { cfg[k] = v; saveCfg(cfg); emit(); };
     const setLead = setNum('lead', 1.5), setStageLead = setNum('stageLead', 8), setReaction = setNum('reaction', 1.5);
     const exportData = () => JSON.stringify({ app: 'alabanza-seqsync', version: 3, songs: cfg.songs }, null, 1);
     function importData(text) {
@@ -408,6 +491,7 @@
           '<div class="sqr"><button class="pj-btn sm" id="sqd-b5" type="button">⏪ 5 s</button><button class="pj-btn sm primary" id="sqd-play" type="button">▶ Play</button><button class="pj-btn sm" id="sqd-f5" type="button">5 s ⏩</button>' +
           '<span class="sqt" id="sqd-time">0:00.0 / 0:00.0</span><span style="flex:1"></span>' +
           '<button class="pj-btn sm primary" id="sqd-cut" type="button" title="Atajo: C">✂ Cortar aquí</button><button class="pj-btn sm" id="sqd-blank" type="button" title="Atajo: B">Sin letra aquí</button></div>' +
+          '<div class="sqr"><label><input type="checkbox" id="sqd-snap"> Imán al click</label><button class="pj-btn sm" id="sqd-snapall" type="button">Ajustar todos al click</button><small id="sqd-grid"></small></div>' +
           '<div id="sq-bar" role="slider" aria-label="Línea de tiempo"></div>' +
           '<small>Toca la barra para mover la secuencia. «Cortar aquí» parte el tramo y el nuevo trozo toma la siguiente diapositiva. Cada tramo dura hasta el siguiente corte. Atajos: Espacio, C, B.</small>' +
           '<div class="sqr"><button class="pj-btn sm" id="sqd-spread" type="button">Repartir las diapositivas parejo (borrador)</button><button class="pj-btn sm danger" id="sqd-clear" type="button">Borrar todos los cortes</button></div>' +
@@ -434,6 +518,8 @@
       $d('sqd-play').onclick = () => { const q = seq(); if (!q || !MT()) return; if (q.playing) MT().pause(); else MT().play(); };
       $d('sqd-b5').onclick = () => { const q = seq(); if (q && MT()) MT().seek(Math.max(0, q.pos - 5)); };
       $d('sqd-f5').onclick = () => { const q = seq(); if (q && MT()) MT().seek(q.pos + 5); };
+      $d('sqd-snap').onchange = (e) => setOpt('snap', e.target.checked);
+      $d('sqd-snapall').onclick = snapAll;
       $d('sqd-cut').onclick = () => cutHere('slide');
       $d('sqd-blank').onclick = () => cutHere('blank');
       $d('sqd-spread').onclick = () => { const q = seq(); if (q && cfg.songs[q.id] && cfg.songs[q.id].marks.length && !confirm('Esto reemplaza los cortes actuales. ¿Continuar?')) return; spread(); };
@@ -456,8 +542,8 @@
         const q = seq(), b = e.target.closest('button'); if (!q || !b) return;
         const i = Number(b.dataset.i), d = cfg.songs[q.id]; if (!d) return;
         if (b.dataset.act === 'del') delMark(q.id, i);
-        else if (b.dataset.act === 'here') editMark(q.id, i, { t: q.pos });
-        else if (b.dataset.act === 'hereE') editMark(q.id, i, { end: q.pos });
+        else if (b.dataset.act === 'here') editMark(q.id, i, { t: cfg.snap ? snapT(q.id, q.pos, 'beat') : q.pos });
+        else if (b.dataset.act === 'hereE') editMark(q.id, i, { end: cfg.snap ? snapT(q.id, q.pos, 'beat') : q.pos });
         else if (b.dataset.act === 'play' && MT()) { MT().seek(Math.max(0, d.marks[i].t - 2)); MT().play(); }
         else if (b.dataset.act === 'go' && MT()) MT().seek(d.marks[i].t);
       });
@@ -483,6 +569,9 @@
       $d('sqd-title').textContent = s.seq ? 'Tiempos · ' + (s.seq.title || 'Canción ' + s.seq.id) : 'Editor de tiempos';
       $d('sqd-play').textContent = s.seq && s.seq.playing ? '⏸ Pausa' : '▶ Play';
       $d('sqd-time').textContent = s.seq ? fmt(s.seq.pos) + ' / ' + fmt(s.seq.dur) : '—';
+      const gi = $d('sqd-grid');
+      gi.textContent = !s.seq ? '' : s.grid ? '✓ Click detectado: ' + s.grid.beats + ' tiempos, ~' + s.grid.bpm + ' BPM' + (s.grid.accent ? ', con acento en el 1' : ', sin acento (cuenta ' + bpbOf(s.seq.id) + ' por compás)') : '⚠ No hay pista de click: los saltos no se alinean al compás';
+      if (document.activeElement !== $d('sqd-snap')) $d('sqd-snap').checked = !!s.snap;
       const dur = s.seq && s.seq.dur ? s.seq.dur : 0, marks = s.data ? s.data.marks : [];
       const sl = s.seq ? slidesOfId(s.seq.id) : [], media = api.mediaList ? api.mediaList() : [], fx = api.fxList ? api.fxList() : [];
       const cur = markIndexAt(marks, s.seq ? s.seq.pos : 0);
@@ -533,6 +622,10 @@
         '<div class="pj-row" style="margin-top:8px"><button class="pj-btn sm primary" id="sq-edit" type="button">🎞 Abrir editor de tiempos</button></div>' +
         '<div class="pj-h">Ir a (en vivo)</div><div class="pj-row" id="sq-go" style="flex-wrap:wrap"></div>' +
         '<div class="pj-row"><select class="pj-in" id="sq-after" aria-label="Al terminar esta parte ir a"></select></div>' +
+        '<div class="pj-h">Al saltar</div>' +
+        '<div class="pj-row"><select class="pj-in" id="sq-jm" aria-label="Cuándo salta"><option value="bar">En el próximo compás (sigue parejo con el click)</option><option value="now">Al instante</option></select></div>' +
+        '<label class="pj-chk"><input type="checkbox" id="sq-mg"> Silenciar la guía si salto a otra parte</label>' +
+        '<p class="pj-help" id="sq-gridinfo"></p>' +
         '<div class="pj-h">Tiempos</div>' +
         '<label class="pj-inl">Adelanto (pantalla) <input type="range" id="sq-lead" min="0" max="150" value="25"> <output id="sq-lead-v">0.25 s</output></label>' +
         '<label class="pj-inl">Adelanto extra (músicos) <input type="range" id="sq-stage" min="0" max="800" value="0"> <output id="sq-stage-v">0 s</output></label>' +
@@ -546,6 +639,8 @@
       const $ = (id) => el.querySelector('#' + id);
       $('sq-follow').onchange = (e) => setFollow(e.target.checked);
       $('sq-edit').onclick = openEditor;
+      $('sq-jm').onchange = (e) => setOpt('jumpMode', e.target.value);
+      $('sq-mg').onchange = (e) => setOpt('muteGuide', e.target.checked);
       $('sq-lead').oninput = (e) => setLead(Number(e.target.value) / 100);
       $('sq-stage').oninput = (e) => setStageLead(Number(e.target.value) / 100);
       $('sq-react').oninput = (e) => setReaction(Number(e.target.value) / 100);
@@ -566,6 +661,9 @@
       function paint() {
         const s = status(), line = $('sq-line');
         $('sq-follow').checked = s.follow;
+        if (document.activeElement !== $('sq-jm')) $('sq-jm').value = s.jumpMode;
+        $('sq-mg').checked = !!s.muteGuide;
+        $('sq-gridinfo').textContent = !s.seq ? '' : s.grid ? '✓ Click detectado (~' + s.grid.bpm + ' BPM' + (s.grid.accent ? ', acento en el 1' : '') + '): los saltos caen en el compás.' : '⚠ No se detectó pista de click: los saltos no se alinean al compás.';
         $('sq-lead').value = Math.round(s.lead * 100); $('sq-lead-v').textContent = s.lead.toFixed(2) + ' s';
         $('sq-stage').value = Math.round(s.stageLead * 100); $('sq-stage-v').textContent = s.stageLead.toFixed(2) + ' s';
         $('sq-react').value = Math.round(s.reaction * 100); $('sq-react-v').textContent = s.reaction.toFixed(2) + ' s';
