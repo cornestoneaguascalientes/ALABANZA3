@@ -94,6 +94,11 @@
       return before.length ? before[before.length - 1] : cands[0];
     }
 
+    // ---------- Media: el archivo se busca por ID y, si esta computadora no lo tiene, por NOMBRE (cada computadora guarda su propia Media) ----------
+    const mlist = () => (api.mediaList ? api.mediaList() : []);
+    const rid = (id, name) => { if (!id) return id; const l = mlist(); if (l.some((x) => x.id === id)) return id; const f = name && l.find((x) => x.name === name); return f ? f.id : id; };
+    const mname = (id) => { const f = mlist().find((x) => x.id === id); return f ? f.name : ''; };
+
     // ---------- Canción / diapositivas ----------
     function itemOf(id) {
       const hit = ncache[id];
@@ -139,7 +144,7 @@
       return true;
     }
     function showBlank(m) {
-      const k = kindOf(m), r = k === 'img' && C.getMedia ? C.getMedia(m.m) : null;
+      const k = kindOf(m), r = k === 'img' && C.getMedia ? C.getMedia(rid(m.m, m.mn)) : null;
       if (r && api.mediaItem) { C.projectQuick(api.mediaItem(r)); return true; }
       C.flags = k === 'clear' ? { black: false, clear: true, logo: false } : { black: false, clear: false, logo: true };
       C.changed(true);
@@ -156,7 +161,7 @@
       const out = [];
       marks.slice().sort((a, b) => a.t - b.t).forEach((m) => {
         const c = { t: r2(Math.max(0, Number(m.t) || 0)), s: Number(m.s) };
-        if (!(c.s >= 0)) { c.s = -1; const k = m.m ? 'img' : m.k === 'clear' ? 'clear' : 'logo'; c.k = k === 'img' ? 'logo' : k; if (m.m) c.m = m.m; if (m.name) c.name = String(m.name).slice(0, 30); }
+        if (!(c.s >= 0)) { c.s = -1; const k = m.m ? 'img' : m.k === 'clear' ? 'clear' : 'logo'; c.k = k === 'img' ? 'logo' : k; if (m.m) { c.m = m.m; if (m.mn) c.mn = String(m.mn).slice(0, 80); } if (m.name) c.name = String(m.name).slice(0, 30); }
         if (out.length && out[out.length - 1].t === c.t) out.pop();      // dos cortes en el mismo segundo: gana el último
         out.push(c);
       });
@@ -167,7 +172,7 @@
 
     function syncBgs() {
       const m = {};
-      Object.keys(cfg.songs).forEach((id) => { const b = cfg.songs[id] && cfg.songs[id].bg; if (b && (b.mediaId || b.preset)) m[songKey(id)] = b; });
+      Object.keys(cfg.songs).forEach((id) => { const b = cfg.songs[id] && cfg.songs[id].bg; if (b && (b.mediaId || b.preset)) m[songKey(id)] = b.mediaId ? Object.assign({}, b, { mediaId: rid(b.mediaId, b.mn) }) : b; });
       C.songBgs = m;
     }
     function persist(id) {
@@ -260,9 +265,9 @@
       if ('end' in patch) { if (marks[i + 1]) marks[i + 1].t = Math.max(m.t + 0.05, Number(patch.end) || 0); }
       if ('content' in patch) {                       // 's:3' | 'clear' | 'logo' | 'img:<id>'
         const c = String(patch.content);
-        delete m.m;
+        delete m.m; delete m.mn;
         if (c.indexOf('s:') === 0) { m.s = Number(c.slice(2)); delete m.k; delete m.name; }
-        else if (c.indexOf('img:') === 0) { m.s = -1; m.k = 'logo'; m.m = c.slice(4); }
+        else if (c.indexOf('img:') === 0) { m.s = -1; m.k = 'logo'; m.m = c.slice(4); m.mn = mname(m.m); }
         else { m.s = -1; m.k = c === 'clear' ? 'clear' : 'logo'; }
       }
       if ('name' in patch) m.name = String(patch.name || '').slice(0, 30);
@@ -355,10 +360,10 @@
     }
     function videoFor(q, d) {
       if (!C.setVideoSync) return;
-      const now = Date.now(), pos = q.pos + (Number(d.video.off) || 0);
+      const now = Date.now(), pos = q.pos + (Number(d.video.off) || 0), vid = rid(d.video.m, d.video.mn);
       const exp = vs ? vs.pos + (vs.playing ? (now - vs.ts) / 1000 : 0) : 0;
-      if (!vs || vs.m !== d.video.m || vs.playing !== q.playing || Math.abs(pos - exp) > 0.35 || now - vs.ts > 3000) {
-        vs = { m: d.video.m, pos, playing: !!q.playing, ts: now, fit: d.video.fit || 'contain' };
+      if (!vs || vs.m !== vid || vs.playing !== q.playing || Math.abs(pos - exp) > 0.35 || now - vs.ts > 3000) {
+        vs = { m: vid, pos, playing: !!q.playing, ts: now, fit: d.video.fit || 'contain' };
         C.setVideoSync(vs); vsOn = true;
       }
     }
@@ -417,8 +422,11 @@
         }
         return;
       }
+      const mn = mlist().length;
+      if (mn !== lastMediaN) { lastMediaN = mn; syncBgs(); if (C.publish) C.publish(); }
       if (cfg.follow) followTick(q); else clearLive();
     }
+    let lastMediaN = -1;
     syncBgs();
     tk = ticker(tick, 80); tk.start();
 
@@ -549,12 +557,12 @@
       });
       $d('sqd-bg').onchange = (e) => {
         const q = seq(); if (!q) return; const v = e.target.value;
-        setData(q.id, { bg: v.indexOf('m:') === 0 ? { mediaId: v.slice(2) } : v.indexOf('p:') === 0 ? { preset: v.slice(2) } : null });
+        setData(q.id, { bg: v.indexOf('m:') === 0 ? { mediaId: v.slice(2), mn: mname(v.slice(2)) } : v.indexOf('p:') === 0 ? { preset: v.slice(2) } : null });
       };
       dlg.querySelectorAll('input[name=sqd-mode]').forEach((r) => { r.onchange = () => { const q = seq(); if (q && r.checked) setData(q.id, { mode: r.value }); }; });
       $d('sqd-video').onchange = (e) => {
         const q = seq(); if (!q) return; const d = cfg.songs[q.id], v = e.target.value;
-        setData(q.id, { video: v ? { m: v, off: d && d.video ? d.video.off || 0 : 0 } : null, mode: v ? 'video' : 'slides' });
+        setData(q.id, { video: v ? { m: v, mn: mname(v), off: d && d.video ? d.video.off || 0 : 0 } : null, mode: v ? 'video' : 'slides' });
       };
       $d('sqd-voff').onchange = (e) => { const q = seq(), d = q && cfg.songs[q.id]; if (d && d.video) setData(q.id, { video: Object.assign({}, d.video, { off: Number(e.target.value) || 0 }) }); };
       dlg.addEventListener('keydown', (e) => {
@@ -588,7 +596,7 @@
         const opts = (m) => {
           let h = '<optgroup label="Diapositivas">' + sl.map((x, k) => '<option value="s:' + k + '"' + (m.s === k ? ' selected' : '') + '>' + esc(slideLabel(x) + ' · ' + clip(String(x.text || '').replace(/\s+/g, ' '), 22)) + '</option>').join('') + '</optgroup>';
           h += '<optgroup label="Sin letra"><option value="clear"' + (m.s < 0 && kindOf(m) === 'clear' ? ' selected' : '') + '>Texto limpio (solo el fondo)</option><option value="logo"' + (m.s < 0 && kindOf(m) === 'logo' ? ' selected' : '') + '>Logo</option>' +
-            media.filter((x) => x.kind !== 'video').map((x) => '<option value="img:' + esc(x.id) + '"' + (m.m === x.id ? ' selected' : '') + '>Imagen: ' + esc(clip(x.name, 26)) + '</option>').join('') + '</optgroup>';
+            media.filter((x) => x.kind !== 'video').map((x) => '<option value="img:' + esc(x.id) + '"' + (rid(m.m, m.mn) === x.id ? ' selected' : '') + '>Imagen: ' + esc(clip(x.name, 26)) + '</option>').join('') + '</optgroup>';
           return h;
         };
         $d('sq-rows').innerHTML = marks.length ? marks.map((m, i) => {
@@ -600,10 +608,10 @@
             '<button class="pj-btn sm" data-act="go" data-i="' + i + '" title="Mover la secuencia al inicio de este tramo">↦</button><button class="pj-btn sm" data-act="play" data-i="' + i + '" title="Escuchar desde 2 s antes">▶</button>' +
             '<button class="pj-btn sm" data-act="del" data-i="' + i + '" aria-label="Quitar este corte">✕</button></div>';
         }).join('') : '<div class="pj-empty">Aún no hay cortes. Mueve la secuencia a donde empieza la primera diapositiva y toca «Cortar aquí», o usa «Repartir parejo» para empezar con un borrador.</div>';
-        const bgv = s.data && s.data.bg ? (s.data.bg.mediaId ? 'm:' + s.data.bg.mediaId : s.data.bg.preset ? 'p:' + s.data.bg.preset : '') : '';
+        const bgv = s.data && s.data.bg ? (s.data.bg.mediaId ? 'm:' + rid(s.data.bg.mediaId, s.data.bg.mn) : s.data.bg.preset ? 'p:' + s.data.bg.preset : '') : '';
         $d('sqd-bg').innerHTML = '<option value="">Fondo general (el de Ajustes)</option>' + (fx.length ? '<optgroup label="Animados">' + fx.map((f) => '<option value="p:' + esc(f.id) + '"' + (bgv === 'p:' + f.id ? ' selected' : '') + '>' + esc(f.name) + '</option>').join('') + '</optgroup>' : '') +
           '<optgroup label="Media">' + media.map((x) => '<option value="m:' + esc(x.id) + '"' + (bgv === 'm:' + x.id ? ' selected' : '') + '>' + (x.kind === 'video' ? '🎞 ' : '🖼 ') + esc(clip(x.name, 28)) + '</option>').join('') + '</optgroup>';
-        const vid = s.data && s.data.video ? s.data.video.m : '';
+        const vid = s.data && s.data.video ? rid(s.data.video.m, s.data.video.mn) : '';
         $d('sqd-video').innerHTML = '<option value="">— Sin video —</option>' + media.filter((x) => x.kind === 'video').map((x) => '<option value="' + esc(x.id) + '"' + (vid === x.id ? ' selected' : '') + '>🎞 ' + esc(clip(x.name, 30)) + '</option>').join('');
         $d('sqd-voff').value = s.data && s.data.video ? s.data.video.off || 0 : 0;
         dlg.querySelectorAll('input[name=sqd-mode]').forEach((r) => { r.checked = r.value === ((s.data && s.data.mode) || 'slides'); });
