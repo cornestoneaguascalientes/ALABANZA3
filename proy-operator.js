@@ -351,8 +351,15 @@
     return { ok: true, title: it.title, staged: true };
   }
 
+  /** Una canción de la biblioteca lista para proyectar (diapositivas) */
+  function libQuick(id) {
+    const s = Database.getSongById(id);
+    return s ? Items.song({ id: 'lib-' + s.id, source: 'library', title: s.title, key: s.originalKey, lyrics: s.lyrics }, songOpts()) : null;
+  }
+
   let remote = null;
   function loadScript(src, ready) {
+    if (ready()) return Promise.resolve(ready());
     if (ready()) return Promise.resolve(ready());
     return new Promise((res, rej) => {
       const s = document.createElement('script');
@@ -370,6 +377,27 @@
       C,
       bible: remoteBible,
       bibleMore: () => bibleMore(5),
+      // Versión de la Biblia desde el celular
+      bibleVersions: () => ({ list: Bible.list().map((v) => ({ id: v.id, short: v.short, name: v.name })), sel: [C.settings.bibleVersions[0] || '', C.settings.bibleVersions[1] || ''] }),
+      setBibleVersion: (i, id) => {
+        if (i !== 0 && i !== 1) return;
+        if (id && !Bible.versions[id]) return;
+        if (i === 0 && !id) return;                                   // la 1.ª versión no puede quedar vacía
+        C.setSetting('bibleVersions.' + i, id || '');
+        renderBibleVersions(); syncSettings();
+      },
+      // TODAS las canciones de la biblioteca (no solo las del setlist de ese día)
+      libList: (q) => {
+        const list = q ? Database.searchSongs(q) : Database.getAllSongs();
+        return list.slice().sort((a, b) => a.title.localeCompare(b.title)).slice(0, 500)
+          .map((s) => ({ id: s.id, title: s.title, key: s.originalKey, seq: s.sequence ? 1 : 0 }));
+      },
+      libShow: (id) => {
+        const it = libQuick(id);
+        if (!it) return { error: 'Esa canción ya no está en la biblioteca' };
+        C.projectQuick(it);
+        return { title: it.title };
+      },
       // Media del celular: solo lo que ya está cargado en la pestaña Media (nunca los archivos de la computadora)
       mediaList: () => ui.media.map((m) => ({ id: m.id, name: m.name, kind: m.kind, thumb: m.thumb || '' })),
       mediaShow: (id) => {
@@ -947,10 +975,7 @@
       const sync = S.create({
         C,
         itemFor: (id) => C.service.items.findIndex((it) => it.type === 'song' && it.meta && it.meta.songId === 'lib-' + id),
-        quickFor: (id) => {
-          const s = Database.getSongById(id);
-          return s ? Items.song({ id: 'lib-' + s.id, source: 'library', title: s.title, key: s.originalKey, lyrics: s.lyrics }, songOpts()) : null;
-        },
+        quickFor: libQuick,
         toast,
         mediaList: () => ui.media,
         mediaItem: (r) => Items.media(r),
