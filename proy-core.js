@@ -494,6 +494,8 @@
     cdVolume: 70,
     cdPadKey: 'auto',                 // tono del colchón: auto (primera canción del orden) | off | C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B
     cdFinal: true,                    // cuenta regresiva: últimos 10 segundos en grande y animados
+    bgTypo: true,                     // con los fondos de la colección, usar la tipografía que le corresponde a cada uno
+    fxPhrase: 'Santo · Santo · Santo · Aleluya',   // frase que se repite en los fondos de texto en filas
     cdStyle: 'clasico',               // cómo se ven los números de la cuenta (MM:SS): ver Proy.CD.normal
     cdFinalStyle: 'anillo',           // cómo se ven los últimos 10 segundos: ver Proy.CD.final
     stopAtItemEnd: true,              // al terminar las diapositivas de una canción/cita, se queda ahí (no pasa sola a lo siguiente)
@@ -554,7 +556,7 @@
         rev: ++C.rev, showN: C.showN, ts: Date.now(), slide, next: nextSlide, itemTitle: it ? it.title : '',
         position: C.cursor ? { item: C.cursor.item + 1, items: items.length, slide: C.cursor.slide + 1, slides: slidesOf(it).length } : null,
         flags: Object.assign({}, C.flags), countdown: C.countdown, stageMsg: C.stageMsg, stage: C.stage || null, vsync: C.vsync || null,
-        settings: { text: C.settings.text, bg: songBg(it), bibleLayout: C.settings.bibleLayout, lower: C.settings.lower, logoMediaId: C.settings.logoMediaId, cdFinal: !!C.settings.cdFinal, cdStyle: C.settings.cdStyle || 'clasico', cdFinalStyle: C.settings.cdFinalStyle || 'anillo', cdSound: !!C.settings.cdSound, cdVolume: C.settings.cdVolume, cdPad: padKey() }
+        settings: { text: C.settings.text, bg: songBg(it), bibleLayout: C.settings.bibleLayout, lower: C.settings.lower, logoMediaId: C.settings.logoMediaId, cdFinal: !!C.settings.cdFinal, cdStyle: C.settings.cdStyle || 'clasico', bgTypo: C.settings.bgTypo !== false, fxPhrase: C.settings.fxPhrase || '', cdFinalStyle: C.settings.cdFinalStyle || 'anillo', cdSound: !!C.settings.cdSound, cdVolume: C.settings.cdVolume, cdPad: padKey() }
       };
     }
 
