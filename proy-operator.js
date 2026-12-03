@@ -182,6 +182,9 @@
         <div class="pj-h">Fondo detrás del texto</div>
         <div class="pj-help" id="pj-bg-name">Fondo: color liso</div>
         <div class="pj-h">Fondos animados</div>
+        <input class="pj-in" type="search" id="pj-fxq" placeholder="Buscar fondo: nombre, color o tipo…" autocomplete="off">
+        <label class="pj-chk"><input type="checkbox" data-set="bgTypo"> Usar la tipografía que le corresponde a cada fondo (mayúsculas, estilo propio)</label>
+        <label class="pj-fld">Frase que se repite en los fondos de texto<input class="pj-in" type="text" data-set="fxPhrase" maxlength="80" placeholder="Santo · Santo · Santo · Aleluya"></label>
         <div class="pj-fxgrid" id="pj-fxgrid"></div>
         <div class="pj-grid2">
           <label class="pj-fld">Color del fondo animado<input class="pj-in" type="color" id="pj-fx-accent"></label>
@@ -534,8 +537,14 @@
     const cur = C.settings.bg.preset || '';
     if (!grid.children.length) {
       fxThumbs.forEach((h) => h.stop()); fxThumbs.length = 0;
-      const tiles = [{ id: '', name: 'Sin animación' }].concat(P.Render.Fx.list);
-      grid.innerHTML = tiles.map((f) => '<button type="button" class="pj-fxbtn" data-fx="' + f.id + '"><div class="pj-fxthumb"></div><div class="pj-fxname">' + esc(f.name) + '</div></button>').join('');
+      const all = P.Render.Fx.list, tile = (f) => '<button type="button" class="pj-fxbtn" data-fx="' + f.id + '" data-q="' + esc(norm([f.name, f.col || '', f.tag || '', f.desc || ''].join(' '))) + '" title="' + esc(f.desc || f.name) + '"><div class="pj-fxthumb"></div><div class="pj-fxname">' + esc(f.name) + '</div></button>';
+      let html = tile({ id: '', name: 'Sin animación' }) + all.filter((f) => !f.fondo).map(tile).join('');
+      const cols = (P.Fondos && P.Fondos.COLS) || [];
+      cols.forEach((cn) => {                                   // los fondos de la colección, agrupados por color
+        const L = all.filter((f) => f.fondo && f.col === cn);
+        if (L.length) html += '<div class="pj-fxhead" data-h="' + esc(cn) + '">' + esc(cn) + ' <small>(' + L.length + ')</small></div>' + L.map(tile).join('');
+      });
+      grid.innerHTML = html;
       [].slice.call(grid.querySelectorAll('.pj-fxbtn')).forEach((btn) => {
         const id = btn.dataset.fx;
         if (id) fxThumbs.push(P.Render.Fx.build(btn.querySelector('.pj-fxthumb'), id, { still: true }));
@@ -544,7 +553,20 @@
     [].slice.call(grid.querySelectorAll('.pj-fxbtn')).forEach((btn) => btn.classList.toggle('on', (btn.dataset.fx || '') === cur));
     const def = P.Render.Fx.byId(cur);
     $('pj-fx-accent').value = C.settings.bg.accent || (def ? def.accent : '#ffffff');
-    $('pj-fx-accent').disabled = !def;
+    $('pj-fx-accent').disabled = !def || !!def.fondo;                  // los fondos de la colección traen sus propios colores
+  }
+
+  /** Buscador de la galería de fondos: por nombre, color o tipo */
+  function applyFxFilter() {
+    const q = norm($('pj-fxq').value.trim()), grid = $('pj-fxgrid');
+    let head = null, any = false;
+    [].slice.call(grid.children).forEach((el) => {
+      if (el.classList.contains('pj-fxhead')) { if (head) head.hidden = !any; head = el; any = false; return; }
+      const show = !q || !el.dataset.fx || el.dataset.q.indexOf(q) !== -1;
+      el.hidden = !show;
+      if (show && el.dataset.fx) any = true;
+    });
+    if (head) head.hidden = !any;
   }
 
   function renderMedia() {
@@ -1068,6 +1090,7 @@
       if (b && t) mediaAction(t.dataset.id, b.dataset.act);
     });
     $('pj-bg-clear').onclick = () => { C.setSetting('bg.mediaId', null); C.setSetting('bg.preset', null); renderMedia(); renderFxGallery(); };
+    $('pj-fxq').oninput = applyFxFilter;
     $('pj-fx-accent').oninput = (e) => { C.setSetting('bg.accent', e.target.value); };
     $('pj-fx-reset').onclick = () => { C.setSetting('bg.accent', ''); renderFxGallery(); };
     $('pj-fxgrid').addEventListener('click', (e) => {
