@@ -478,15 +478,18 @@
         ok: api.outputs ? api.outputs() : 0,
         st: null,
         list: serv.slice(0, 40).map((x) => [clip(x.title, 28), typeCode(x), C.slidesOf(x).length]),
-        cur: sm && cur ? [cur.item, cur.slide] : null,
-        sl: sm && it ? C.slidesOf(it).slice(0, 30).map((s) => clip(plain(s).replace(/\n/g, ' '), 18)) : []
+        cur: cur ? [cur.item, cur.slide] : null,
+        q: sm ? 0 : 1,                                  // 1 = elemento suelto (canción o versículos fuera del orden): se mueve con 'goq'
+        sl: it ? C.slidesOf(it).slice(0, 30).map((s) => clip(plain(s).replace(/\n/g, ' '), 18)) : []
       };
       const sg = api.staged && api.staged();
-      if (sg) st.st = { t: clip(sg.title, 40), x: clip(sg.text, 220), n: sg.n };
+      if (sg) st.st = { t: clip(sg.title, 40), x: clip(sg.text, 220), n: sg.n, sl: (sg.slides || []).slice(0, 20).map((s) => clip(plain(s).replace(/\n/g, ' '), 18)) };
       // el mensaje de ntfy admite ~4 KB: si no cabe, se recorta lo accesorio
-      if (byteLen(JSON.stringify(st)) > 3700) st.sl = [];
       if (byteLen(JSON.stringify(st)) > 3700) st.list = st.list.slice(0, 20);
+      if (byteLen(JSON.stringify(st)) > 3700) st.sl = st.sl.slice(0, 15);
+      if (byteLen(JSON.stringify(st)) > 3700 && st.st) st.st.sl = st.st.sl.slice(0, 8);
       if (byteLen(JSON.stringify(st)) > 3700) st.list = [];
+      if (byteLen(JSON.stringify(st)) > 3700) st.sl = [];
       return st;
     }
 
@@ -601,6 +604,8 @@
           case 'prevItem': C.jumpItem(-1); break;
           case 'black': case 'clear': case 'logo': C.toggleFlag(m.a); break;
           case 'go': C.go(Math.max(0, m.i | 0), Math.max(0, m.j | 0)); break;
+          case 'goq': C.goQuick(Math.max(0, m.j | 0)); break;
+          case 'stgo': if (api.stagedGo) api.stagedGo(Math.max(0, m.j | 0)); push(true); break;
           case 'cdStart': C.startCountdown(Math.min(600, Math.max(0, Number(m.min) || 0)), clip(m.label, 40) || undefined); break;
           case 'cdStop': C.stopCountdown(); break;
           case 'stage': C.setStageMsg(clip(m.text, 200)); break;
@@ -608,6 +613,9 @@
           case 'bibleMore': api.bibleMore(); break;
           case 'media.list': sendMedia(); break;
           case 'bible.opts': sendBv(); break;
+          case 'cd.opts': if (api.cdStyles) send(Object.assign({ t: 'cds' }, api.cdStyles())); break;
+          case 'cd.style': if (api.setCdStyle) api.setCdStyle(String(m.k || ''), String(m.v || '')); if (api.cdStyles) send(Object.assign({ t: 'cds' }, api.cdStyles())); push(true); break;
+          case 'cd.test': if (api.cdTest) api.cdTest(); push(true); break;
           case 'bible.ver': if (api.setBibleVersion) api.setBibleVersion(Number(m.i), String(m.id || '').slice(0, 80)); sendBv(); push(true); break;
           case 'lib.list': sendLib(String(m.q || '').slice(0, 40)); break;
           case 'lib.show': { const r = api.libShow ? api.libShow(Number(m.id)) : null; if (r && r.error) note(r.error, true); else push(true); break; }
