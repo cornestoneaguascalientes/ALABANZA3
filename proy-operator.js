@@ -172,6 +172,9 @@
         <button class="pj-btn sm block" id="pj-cd-test" type="button">▶ Probar el sonido (10 segundos)</button>
         <p class="pj-help">El sonido sale de la pantalla de proyección, por la salida de audio de esta computadora. Haz un clic en esa ventana al abrirla (el mismo clic de pantalla completa) para que el navegador permita el sonido.</p>
         <label class="pj-chk"><input type="checkbox" data-set="cdFinal"> Cuenta regresiva: últimos 10 segundos grandes y animados (10, 9, 8…)</label>
+        <label class="pj-fld">Estilo de los números de la cuenta<select class="pj-in" data-set="cdStyle">${P.CD.normal.map((s) => `<option value="${s.id}">${s.name}</option>`).join('')}</select></label>
+        <label class="pj-fld">Estilo de los últimos 10 segundos<select class="pj-in" data-set="cdFinalStyle">${P.CD.final.map((s) => `<option value="${s.id}">${s.name}</option>`).join('')}</select></label>
+        <button class="pj-btn sm block" id="pj-cd-style-test" type="button">▶ Ver el estilo (cuenta de 15 segundos)</button>
         <label class="pj-fld">Al llegar a cero la cuenta regresiva<select class="pj-in" data-set="cdAfter" id="pj-cd-after"><option value="none">No hacer nada (se oculta sola)</option><option value="logo">Mostrar el logo</option><option value="black">Pantalla negra</option><option value="next">Pasar al siguiente elemento del orden</option><option value="media">Mostrar una imagen o video…</option></select></label>
         <label class="pj-fld" id="pj-cd-media-wrap" hidden>Imagen o video<select class="pj-in" data-set="cdAfterMediaId" id="pj-cd-media"></select></label>
         <p class="pj-help">«Siguiente elemento» funciona cuando la cuenta regresiva es parte del orden del servicio. Las imágenes y videos se agregan en la pestaña Media.</p>
@@ -377,6 +380,14 @@
       C,
       bible: remoteBible,
       bibleMore: () => bibleMore(5),
+      // Estilo de la cuenta regresiva desde el celular
+      cdStyles: () => ({ st: C.settings.cdStyle || 'clasico', fs: C.settings.cdFinalStyle || 'anillo' }),
+      setCdStyle: (k, v) => {
+        const list = k === 'cdStyle' ? P.CD.normal : k === 'cdFinalStyle' ? P.CD.final : null;
+        if (!list || !list.some((s) => s.id === v)) return;
+        C.setSetting(k, v); syncSettings();
+      },
+      cdTest: cdStyleTest,
       // Versión de la Biblia desde el celular
       bibleVersions: () => ({ list: Bible.list().map((v) => ({ id: v.id, short: v.short, name: v.name })), sel: [C.settings.bibleVersions[0] || '', C.settings.bibleVersions[1] || ''] }),
       setBibleVersion: (i, id) => {
@@ -412,11 +423,12 @@
         return ui.media.length > before ? ui.media[0] : null;
       },
       outputs: () => C.connected().length,
+      stagedGo: (j) => { if (!ui.staged) return; projectStaged(); C.goQuick(Math.max(0, j | 0)); },
       staged: () => {
         if (!ui.staged || !ui.staged.slides[0]) return null;
         const s = ui.staged.slides[0];
         const text = s.kind === 'bible' && s.versions && s.versions[0] ? s.versions[0].text : (s.text || '');
-        return { title: ui.staged.title, text, n: ui.staged.slides.length };
+        return { title: ui.staged.title, text, n: ui.staged.slides.length, slides: ui.staged.slides };
       }
     });
     return remote;
@@ -560,6 +572,13 @@
     sel.innerHTML = '<option value="">(elige un archivo)</option>' + ui.media.map((m) => '<option value="' + esc(m.id) + '">' + (m.kind === 'video' ? '▶ ' : '🖼 ') + esc(m.name) + '</option>').join('');
     sel.value = C.settings.cdAfterMediaId || '';
     $('pj-cd-media-wrap').hidden = C.settings.cdAfter !== 'media';
+  }
+
+  /** Cuenta de 15 s para ver cómo queda el estilo elegido (no cambia los minutos que tengas configurados) */
+  function cdStyleTest() {
+    const keep = Object.assign({}, C.settings.countdown);
+    C.startCountdown(0.25, 'Vista previa');
+    C.settings.countdown = keep;
   }
 
   function syncSettings() {
@@ -996,6 +1015,7 @@
       if (rc && rc.enabled) ensureRemote().then((h) => h.start()).catch(() => {});
     } catch (e) { /* noop */ }
     let cdTest = null;
+    $('pj-cd-style-test').onclick = () => cdStyleTest();
     $('pj-cd-test').onclick = () => {
       if (cdTest) { cdTest.stop(); cdTest = null; }
       if (!P.Render.Sound.unlock() && !P.Render.Sound.running()) { /* el clic ya lo habilita */ }
