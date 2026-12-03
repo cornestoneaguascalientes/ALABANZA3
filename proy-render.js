@@ -34,7 +34,7 @@
     if (typeof document === 'undefined' || document.getElementById('pr-fonts')) return;
     const l = document.createElement('link');
     l.id = 'pr-fonts'; l.rel = 'stylesheet';
-    l.href = 'https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Montserrat:wght@300;400;600;700;800&family=Oswald:wght@400;600;700&family=Poppins:wght@400;600;700;800&family=Raleway:wght@300;400;600;700;800&display=swap';
+    l.href = 'https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Forum&family=Playfair+Display:ital,wght@1,500&family=Montserrat:ital,wght@0,300;0,400;0,600;0,700;0,800;1,300&family=Oswald:wght@400;600;700&family=Poppins:wght@400;600;700;800&family=Raleway:wght@300;400;600;700;800&display=swap';
     document.head.appendChild(l);
   })();
 
@@ -367,6 +367,7 @@
     function build(host, id, opts) {
       const def = byId(id);
       if (!def) return { stop() {} };
+      if (def.fondo && Proy.Fondos) return Proy.Fondos.build(host, id, opts);     // colección de fondos animados (fondos.js)
       const o = opts || {};
       const pal = palette(o.accent || def.accent);
       host.classList.add('pr-fx', 'fx-' + id);
@@ -376,6 +377,9 @@
       if (def.canvas) stop = startCanvas(host.querySelector('canvas'), id, pal, !!o.still);
       return { stop() { stop(); stop = () => {}; } };
     }
+
+    // Colección de fondos worship (fondos.js): cada uno trae color, tipo y el estilo de letra que le corresponde
+    if (Proy.Fondos) Proy.Fondos.ALL.forEach((x) => LIST.push({ id: x.id, name: x.name, accent: '', fondo: true, desc: x.desc, col: x.col, tag: x.tag, sty: x.sty }));
 
     return { list: LIST, byId, build, palette };
   })();
@@ -437,6 +441,22 @@
     const cdEl = q('pr-cd'), cdL = q('pr-cd-l'), cdT = q('pr-cd-t'), black = q('pr-black');
     let act = 0, lastKey = '', lastId = '', lastScale = 1;
     let bgAct = 0, bgKey = '', bgTok = 0, logoKey = '';
+
+    /** Estilo de letra del fondo (1 a 7, ver proyeccion.css: .pr-root[data-ty]). Solo con fondos de la colección y si está activado en Ajustes */
+    let tyFonts = false;
+    function setTypo(eff, set) {
+      if (Proy.Fondos && set.fxPhrase) Proy.Fondos.setPhrase(set.fxPhrase);
+      const fx = eff && eff.preset && !eff.mediaId && !eff.fg ? Fx.byId(eff.preset) : null;
+      const ty = fx && fx.fondo && fx.sty && set.bgTypo !== false ? String(fx.sty) : '';
+      if ((host.dataset.ty || '') === ty) return;
+      if (ty) host.dataset.ty = ty; else delete host.dataset.ty;
+      if (ty && !tyFonts && typeof document !== 'undefined' && document.fonts && document.fonts.load) {
+        tyFonts = true;
+        Promise.all(['800 1em Montserrat', 'italic 300 1em Montserrat', '400 1em Forum', 'italic 500 1em "Playfair Display"'].map((x) => document.fonts.load(x)))
+          .then(() => { if (txt[act].classList.contains('on')) fit(txt[act], lastScale); }).catch(() => {});
+      }
+      if (txt[act].classList.contains('on')) fit(txt[act], lastScale);     // el cambio de letra cambia el tamaño: se vuelve a acomodar
+    }
 
     let fontSeen = '';
     function ensureFont(t) {                        // al cambiar de tipografía, vuelve a acomodar el texto cuando ya cargó
@@ -603,7 +623,9 @@
         return;
       }
       const vs = st.vsync || null;                       // video con la secuencia: reemplaza letra y fondo
-      applyBg(vs ? { mediaId: vs.m, color: '#000000', dim: 0, blur: 0, loop: false, fg: true, mute: true, fit: vs.fit || 'contain' } : effectiveBg(set.bg, slide));
+      const eff = vs ? { mediaId: vs.m, color: '#000000', dim: 0, blur: 0, loop: false, fg: true, mute: true, fit: vs.fit || 'contain' } : effectiveBg(set.bg, slide);
+      applyBg(eff);
+      setTypo(eff, set);
       const visible = !vs && slide && !f.black && !f.logo && !f.clear && slide.kind !== 'media' && slide.kind !== 'countdown';
       renderText(visible ? slide : null, set);
       applyLogo(set);
