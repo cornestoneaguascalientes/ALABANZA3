@@ -16,6 +16,18 @@
 
   const Proy = root.Proy = root.Proy || {};
 
+  /** Estilos de la cuenta regresiva: normal = el reloj MM:SS; final = los últimos 10 segundos (se pintan con proyeccion.css) */
+  Proy.CD = {
+    normal: [
+      { id: 'clasico', name: 'Clásico' }, { id: 'adoracion', name: 'Adoración (dorado, serif)' }, { id: 'luz', name: 'Luz (fino y elegante)' },
+      { id: 'neon', name: 'Neón' }, { id: 'reloj', name: 'Reloj digital' }, { id: 'minimal', name: 'Minimal' }
+    ],
+    final: [
+      { id: 'anillo', name: 'Anillo (clásico)' }, { id: 'adoracion', name: 'Adoración (florece dorado)' }, { id: 'luz', name: 'Luz (fino que aparece)' },
+      { id: 'neon', name: 'Neón parpadeante' }, { id: 'latido', name: 'Latido' }, { id: 'minimal', name: 'Minimal' }
+    ]
+  };
+
   // ============================================================
   // Utilidades
   // ============================================================
@@ -482,6 +494,8 @@
     cdVolume: 70,
     cdPadKey: 'auto',                 // tono del colchón: auto (primera canción del orden) | off | C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B
     cdFinal: true,                    // cuenta regresiva: últimos 10 segundos en grande y animados
+    cdStyle: 'clasico',               // cómo se ven los números de la cuenta (MM:SS): ver Proy.CD.normal
+    cdFinalStyle: 'anillo',           // cómo se ven los últimos 10 segundos: ver Proy.CD.final
     stopAtItemEnd: true,              // al terminar las diapositivas de una canción/cita, se queda ahí (no pasa sola a lo siguiente)
     bibleVerses: 1,                   // versículos por diapositiva
     lower: { chroma: 'transparent', size: 100 },   // 'transparent' o un color de croma (#00FF00)
@@ -540,7 +554,7 @@
         rev: ++C.rev, showN: C.showN, ts: Date.now(), slide, next: nextSlide, itemTitle: it ? it.title : '',
         position: C.cursor ? { item: C.cursor.item + 1, items: items.length, slide: C.cursor.slide + 1, slides: slidesOf(it).length } : null,
         flags: Object.assign({}, C.flags), countdown: C.countdown, stageMsg: C.stageMsg, stage: C.stage || null, vsync: C.vsync || null,
-        settings: { text: C.settings.text, bg: songBg(it), bibleLayout: C.settings.bibleLayout, lower: C.settings.lower, logoMediaId: C.settings.logoMediaId, cdFinal: !!C.settings.cdFinal, cdSound: !!C.settings.cdSound, cdVolume: C.settings.cdVolume, cdPad: padKey() }
+        settings: { text: C.settings.text, bg: songBg(it), bibleLayout: C.settings.bibleLayout, lower: C.settings.lower, logoMediaId: C.settings.logoMediaId, cdFinal: !!C.settings.cdFinal, cdStyle: C.settings.cdStyle || 'clasico', cdFinalStyle: C.settings.cdFinalStyle || 'anillo', cdSound: !!C.settings.cdSound, cdVolume: C.settings.cdVolume, cdPad: padKey() }
       };
     }
 
