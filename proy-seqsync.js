@@ -572,6 +572,12 @@
         else if (e.key === 'b' || e.key === 'B') { e.preventDefault(); cutHere('blank'); }
       });
     }
+    /** Fondos animados agrupados: los clásicos y, por color, los de la colección */
+    function fxGroups(fx, bgv) {
+      const g = {};
+      fx.forEach((f) => { const k = f.fondo ? f.col || 'Colección' : 'Clásicos'; (g[k] = g[k] || []).push(f); });
+      return Object.keys(g).map((k) => '<optgroup label="Animados · ' + esc(k) + '">' + g[k].map((f) => '<option value="p:' + esc(f.id) + '"' + (bgv === 'p:' + f.id ? ' selected' : '') + '>' + esc(f.name) + '</option>').join('') + '</optgroup>').join('');
+    }
     function paintEditor(force) {
       const s = status(), bar = $d('sq-bar');
       $d('sqd-title').textContent = s.seq ? 'Tiempos · ' + (s.seq.title || 'Canción ' + s.seq.id) : 'Editor de tiempos';
@@ -609,7 +615,7 @@
             '<button class="pj-btn sm" data-act="del" data-i="' + i + '" aria-label="Quitar este corte">✕</button></div>';
         }).join('') : '<div class="pj-empty">Aún no hay cortes. Mueve la secuencia a donde empieza la primera diapositiva y toca «Cortar aquí», o usa «Repartir parejo» para empezar con un borrador.</div>';
         const bgv = s.data && s.data.bg ? (s.data.bg.mediaId ? 'm:' + rid(s.data.bg.mediaId, s.data.bg.mn) : s.data.bg.preset ? 'p:' + s.data.bg.preset : '') : '';
-        $d('sqd-bg').innerHTML = '<option value="">Fondo general (el de Ajustes)</option>' + (fx.length ? '<optgroup label="Animados">' + fx.map((f) => '<option value="p:' + esc(f.id) + '"' + (bgv === 'p:' + f.id ? ' selected' : '') + '>' + esc(f.name) + '</option>').join('') + '</optgroup>' : '') +
+        $d('sqd-bg').innerHTML = '<option value="">Fondo general (el de Ajustes)</option>' + fxGroups(fx, bgv) +
           '<optgroup label="Media">' + media.map((x) => '<option value="m:' + esc(x.id) + '"' + (bgv === 'm:' + x.id ? ' selected' : '') + '>' + (x.kind === 'video' ? '🎞 ' : '🖼 ') + esc(clip(x.name, 28)) + '</option>').join('') + '</optgroup>';
         const vid = s.data && s.data.video ? rid(s.data.video.m, s.data.video.mn) : '';
         $d('sqd-video').innerHTML = '<option value="">— Sin video —</option>' + media.filter((x) => x.kind === 'video').map((x) => '<option value="' + esc(x.id) + '"' + (vid === x.id ? ' selected' : '') + '>🎞 ' + esc(clip(x.name, 30)) + '</option>').join('');
