@@ -356,3 +356,25 @@ input[type="color"].pj-in { padding: 2px; height: 36px; }
 @keyframes pr-fadeup { 0% { opacity: 0; transform: translateY(2.5cqmin); } 20% { opacity: 1; transform: none; } 72% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes pr-flicker { 0% { opacity: 0; } 8% { opacity: .35; } 12% { opacity: 1; } 18% { opacity: .55; } 24% { opacity: 1; } 72% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes pr-beat { 0% { opacity: 0; transform: scale(1.4); } 14% { opacity: 1; transform: scale(1); } 28% { transform: scale(1.12); } 44% { transform: scale(1); } 78% { opacity: 1; } 100% { opacity: 0; transform: scale(.92); } }
+
+/* ===== Tipografía de cada fondo de la colección (fondos.js): .pr-root[data-ty="1".."7"]. Todo en mayúsculas ===== */
+.pr-root[data-ty] .pr-txt { text-transform: uppercase; text-shadow: none; color: #fff; line-height: 1.3; }
+.pr-root[data-ty="1"] .pr-txt, .pr-root[data-ty="2"] .pr-txt, .pr-root[data-ty="5"] .pr-txt { font-family: Montserrat, system-ui, 'Segoe UI', sans-serif; font-weight: 800; }
+.pr-root[data-ty="3"] .pr-txt, .pr-root[data-ty="6"] .pr-txt { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; font-weight: 700; }
+.pr-root[data-ty="4"] .pr-txt, .pr-root[data-ty="7"] .pr-txt { font-family: Forum, Georgia, 'Times New Roman', serif; font-weight: 400; letter-spacing: .04em; }
+.pr-root[data-ty="5"] .pr-txt { text-shadow: 0 1px 8px rgba(0, 0, 0, .4); }
+.pr-root[data-ty="7"] .pr-txt { color: #2b1a0c; }
+/* Estilos 1 y 2: la primera línea va más fina y en cursiva (no en versículos ni en textos de una sola línea) */
+.pr-root[data-ty="1"] .pr-in:not(.pr-bible) .pr-vtext p:first-child:not(:only-child) { font-family: Montserrat, system-ui, sans-serif; font-style: italic; font-weight: 300; letter-spacing: .05em; font-size: .85em; }
+.pr-root[data-ty="2"] .pr-in:not(.pr-bible) .pr-vtext p:first-child:not(:only-child) { font-family: 'Playfair Display', Georgia, serif; font-style: italic; font-weight: 500; font-size: .9em; }
+/* Estilos 3 y 6: la letra va sobre una franja de color de lado a lado que se desvanece en las orillas */
+.pr-root[data-ty="3"] .pr-txt, .pr-root[data-ty="6"] .pr-txt { inset: 7% 0; }
+.pr-root[data-ty="3"] .pr-in, .pr-root[data-ty="6"] .pr-in { box-sizing: border-box; padding: .25em 8%; }
+.pr-root[data-ty="3"] .pr-in { background: linear-gradient(90deg, transparent, rgba(165, 45, 50, .88) 10%, rgba(165, 45, 50, .88) 90%, transparent); }
+.pr-root[data-ty="6"] .pr-in { background: linear-gradient(90deg, transparent, rgba(15, 120, 125, .85) 10%, rgba(15, 120, 125, .85) 90%, transparent); }
+
+/* Galería de fondos animados: con la colección son muchos, así que tiene su propio scroll y encabezados por color */
+.pj-fxgrid { max-height: 52vh; overflow-y: auto; padding-right: 2px; }
+.pj-fxbtn[hidden], .pj-fxhead[hidden] { display: none; }
+.pj-fxhead { grid-column: 1 / -1; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 8px 2px 0; color: var(--mut, inherit); }
+.pj-fxhead small { font-weight: 400; opacity: .7; }
