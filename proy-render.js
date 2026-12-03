@@ -567,6 +567,8 @@
       const finalMode = !!((state.settings || {}).cdFinal) && rem <= 10;      // últimos 10 s en grande (opcional)
       if (now > cd.endAt + (finalMode ? 1500 : 5000)) { cdEl.classList.remove('on', 'final'); return; }   // tras llegar a cero se oculta
       cdL.textContent = cd.label || '';
+      cdEl.dataset.st = (state.settings || {}).cdStyle || 'clasico';              // estilo de los números (ver proyeccion.css)
+      cdEl.dataset.fs = (state.settings || {}).cdFinalStyle || 'anillo';
       cdEl.classList.toggle('final', finalMode);
       if (finalMode) {
         cdEl.classList.toggle('lv-b', rem <= 5 && rem > 3);
