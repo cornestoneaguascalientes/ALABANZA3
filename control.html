@@ -158,7 +158,7 @@
       <div class="two"><label class="help">Versión<select class="sel" id="bv0"></select></label><label class="help">2.ª versión<select class="sel" id="bv1"></select></label></div>
       <input id="bq" type="text" placeholder="Ej. Juan 3:16  ·  Sal 23 1-4" autocomplete="off" autocapitalize="off" enterkeyhint="go">
       <div class="two"><button class="btn" id="b-bstage" type="button">👁 Ver previa</button><button class="btn primary" id="b-bgo" type="button">Proyectar</button></div>
-      <div class="stagebox" id="stagebox" hidden><div class="lab" id="stage-t"></div><div class="txt small" id="stage-x"></div>
+      <div class="stagebox" id="stagebox" hidden><div class="lab" id="stage-t"></div><div class="txt small" id="stage-x"></div><div class="chips" id="stage-sl"></div>
         <button class="btn primary block" id="b-bproj" type="button">Proyectar esta previa</button></div>
       <button class="btn block" id="b-bmore" type="button">+ Más versículos (los siguientes 5)</button>
       <p class="help">«Ver previa» solo la muestra en la computadora para que la revises; «Proyectar» la manda a la pantalla.</p>
@@ -169,6 +169,10 @@
       <div class="two"><input id="cd-min" type="number" min="0" max="600" step="1" value="5" inputmode="numeric"><input id="cd-label" type="text" value="Empezamos en"></div>
       <div class="quick"><button class="btn" data-m="1" type="button">1 min</button><button class="btn" data-m="3" type="button">3 min</button><button class="btn" data-m="5" type="button">5 min</button><button class="btn" data-m="10" type="button">10 min</button></div>
       <div class="two"><button class="btn primary" id="b-cdgo" type="button">▶ Iniciar</button><button class="btn danger" id="b-cdstop" type="button">■ Detener</button></div>
+      <h4>Estilo de los números</h4>
+      <label class="help" style="display:block">Conteo (minutos y segundos)<select class="sel" id="cd-st"></select></label>
+      <label class="help" style="display:block;margin-top:6px">Últimos 10 segundos<select class="sel" id="cd-fs"></select></label>
+      <button class="btn" id="b-cdtest" type="button" style="margin-top:8px">▶ Ver el estilo (15 s)</button>
     </div>
 
     <div class="panel" id="p-escenario">
@@ -285,6 +289,15 @@
     }
     function cmd(obj) { buzz(); return send(obj); }
 
+    // ---- estilo de la cuenta regresiva
+    var CD_ST = [['clasico', 'Clásico'], ['adoracion', 'Adoración (dorado, serif)'], ['luz', 'Luz (fino y elegante)'], ['neon', 'Neón'], ['reloj', 'Reloj digital'], ['minimal', 'Minimal']];
+    var CD_FS = [['anillo', 'Anillo (clásico)'], ['adoracion', 'Adoración (florece dorado)'], ['luz', 'Luz (fino que aparece)'], ['neon', 'Neón parpadeante'], ['latido', 'Latido'], ['minimal', 'Minimal']];
+    function fillSel(id, list) {
+      var s = $(id); if (s.options.length) return;
+      list.forEach(function (x) { var o = document.createElement('option'); o.value = x[0]; o.textContent = x[1]; s.appendChild(o); });
+    }
+    function onCds(m) { fillSel('cd-st', CD_ST); fillSel('cd-fs', CD_FS); if (m.st) $('cd-st').value = m.st; if (m.fs) $('cd-fs').value = m.fs; }
+    fillSel('cd-st', CD_ST); fillSel('cd-fs', CD_FS);
     // ---- versión de la Biblia
     var BV = null;
     function paintBv() {
@@ -368,6 +381,7 @@
       if (m.t === 'n') { toast(m.text, m.err); return; }
       if (m.t === 'media') { onMedia(m); return; }
       if (m.t === 'bv') { onBv(m); return; }
+      if (m.t === 'cds') { onCds(m); return; }
       if (m.t === 'lib') { onLib(m); return; }
       if (m.t === 'm') { MS = m; mRecv = Date.now(); liveAt = Date.now(); paintMusic(); maybeDirect(); return; }
       if (m.t !== 's') return;
@@ -454,7 +468,7 @@
       var icons = { s: '♪', b: '📖', t: '📝', m: '🖼', c: '⏱' };
       (s.list || []).forEach(function (it, i) {
         var li = document.createElement('li'), b = document.createElement('button');
-        b.type = 'button'; b.className = 'it' + (s.cur && s.cur[0] === i ? ' cur' : '');
+        b.type = 'button'; b.className = 'it' + (s.cur && !s.q && s.cur[0] === i ? ' cur' : '');
         var ty = document.createElement('span'); ty.className = 'ty'; ty.textContent = icons[it[1]] || '•';
         var t = document.createElement('span'); t.className = 'tt'; t.textContent = it[0];
         var n = document.createElement('span'); n.className = 'nn'; n.textContent = it[2] + ' diap.';
@@ -467,13 +481,20 @@
       if (s.cur) (s.sl || []).forEach(function (x, j) {
         var b = document.createElement('button'); b.type = 'button'; b.className = 'sl' + (s.cur[1] === j ? ' cur' : '');
         var n = document.createElement('b'); n.textContent = (j + 1); b.appendChild(n); b.appendChild(document.createTextNode(x));
-        b.onclick = function () { cmd({ a: 'go', i: s.cur[0], j: j }); };
+        b.onclick = function () { cmd(s.q ? { a: 'goq', j: j } : { a: 'go', i: s.cur[0], j: j }); };
         ch.appendChild(b);
       });
 
       // previa de la Biblia
       $('stagebox').hidden = !s.st;
       if (s.st) { $('stage-t').textContent = 'Previa · ' + s.st.t + (s.st.n > 1 ? ' (' + s.st.n + ' diap.)' : ''); $('stage-x').textContent = s.st.x; }
+      var sc = $('stage-sl'); sc.textContent = '';
+      if (s.st && s.st.sl && s.st.sl.length > 1) s.st.sl.forEach(function (x, j) {
+        var b = document.createElement('button'); b.type = 'button'; b.className = 'sl';
+        var n = document.createElement('b'); n.textContent = (j + 1); b.appendChild(n); b.appendChild(document.createTextNode(x));
+        b.onclick = function () { cmd({ a: 'stgo', j: j }); };
+        sc.appendChild(b);
+      });
       $('sm-now').textContent = s.sm ? 'Mostrando: «' + s.sm + '»' : '';
     }
 
@@ -619,6 +640,9 @@
     $('bq').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); bible('stage'); } });
     $('b-bmore').onclick = function () { cmd({ a: 'bibleMore' }); };
     [].forEach.call(document.querySelectorAll('#p-cuenta [data-m]'), function (b) { b.onclick = function () { $('cd-min').value = b.dataset.m; }; });
+    $('cd-st').onchange = function (e) { cmd({ a: 'cd.style', k: 'cdStyle', v: e.target.value }); };
+    $('cd-fs').onchange = function (e) { cmd({ a: 'cd.style', k: 'cdFinalStyle', v: e.target.value }); };
+    $('b-cdtest').onclick = function () { cmd({ a: 'cd.test' }); };
     $('b-cdgo').onclick = function () { cmd({ a: 'cdStart', min: Number($('cd-min').value) || 0, label: $('cd-label').value }); };
     $('b-cdstop').onclick = function () { cmd({ a: 'cdStop' }); };
     $('b-smgo').onclick = function () { var v = $('sm').value.trim(); if (v) cmd({ a: 'stage', text: v }); };
@@ -644,6 +668,7 @@
       musicTab = b.dataset.p === 'musica';
       if (b.dataset.p === 'media') mdRefresh();
       if (b.dataset.p === 'canciones') libRefresh();
+      if (b.dataset.p === 'cuenta') send({ a: 'cd.opts' }, { silent: true });
       if (b.dataset.p === 'biblia') send({ a: 'bible.opts' }, { silent: true });
       if (musicTab) send({ a: 'm.sync', m: 1 }, { silent: true });
     });
