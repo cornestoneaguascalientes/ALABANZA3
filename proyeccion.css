@@ -378,3 +378,10 @@ input[type="color"].pj-in { padding: 2px; height: 36px; }
 .pj-fxbtn[hidden], .pj-fxhead[hidden] { display: none; }
 .pj-fxhead { grid-column: 1 / -1; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 8px 2px 0; color: var(--mut, inherit); }
 .pj-fxhead small { font-weight: 400; opacity: .7; }
+
+/* ===== Ajustes en submenús (Texto · Fondo · Logo · Cuenta · Salidas) ===== */
+.pj-subtabs { display: flex; gap: 4px; flex-wrap: nowrap; margin: 0 0 10px; padding: 2px 0 8px; position: sticky; top: 0; z-index: 3; background: var(--bg); border-bottom: 1px solid var(--line-2); }
+.pj-subtab { flex: 1 1 auto; min-width: 0; min-height: 32px; padding: 0 6px; border: 1px solid var(--line-2); border-radius: 999px; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.pj-subtab.on { background: var(--white); color: var(--bg); border-color: var(--white); }
+.pj-sub[hidden] { display: none; }
+.pj-sub > .pj-h:first-child { margin-top: 0; }
