@@ -584,9 +584,27 @@
       return s;
     }
 
+    /** Fecha local YYYY-MM-DD (sirve para comparar con < y >) */
+    const ymd = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+
+    /**
+     * El orden del servicio es de UN día (service.day = la fecha del setlist que se cargó, o el día en que se armó).
+     * Cuando ese día ya pasó se vacía; así no hay que borrar a mano lo de la semana pasada. Devuelve { day, n } si limpió, o null.
+     */
+    function clearStale() {
+      const s = C.service, today = ymd(new Date());
+      const day = s.day || ymd(new Date(s.updated || Date.now()));          // servicios guardados antes de este cambio: se usa su última modificación
+      if (!(day < today) || !s.items.length) return null;
+      const n = s.items.length;
+      s.items = []; s.day = today; C.cursor = null; C.quick = null; C.mode = 'service'; C.anchor = null;
+      C.autoCleared = { day, n };
+      return C.autoCleared;
+    }
+
     function scheduleSave() {
       clearTimeout(saveTimer);
       saveTimer = setTimeout(() => {
+        if (!C.service.day) C.service.day = ymd(new Date());                // el día al que pertenece este orden
         C.service.updated = Date.now();
         DB.put('services', C.service).catch(() => {});
         DB.setMeta('lastService', C.service.id).catch(() => {});
@@ -813,7 +831,10 @@
       stored.forEach((b) => Bible.add(b));
       const last = await DB.getMeta('lastService', null);
       const svc = last ? await DB.get('services', last) : null;
-      if (svc) C.service = svc;
+      if (svc) {
+        C.service = svc;
+        if (clearStale()) scheduleSave();                                   // ya pasó el día de ese servicio: se vacía
+      }
       emit();
     }
 
@@ -822,7 +843,7 @@
       list, current: () => at(C.cursor, list()), nextOf, prevOf, slidesOf,
       padKey, go, goQuick, next, prev, jumpItem, projectQuick, closeQuick, toggleFlag, startCountdown, stopCountdown,
       editSlide, resliceSongs, addItem, removeItem, moveItem, openService, newService, services, setSetting, setStageMsg,
-      connected, save: scheduleSave, changed, setStage, setVideoSync
+      connected, save: scheduleSave, changed, setStage, setVideoSync, clearStale, ymd
     });
     const cdTimer = setInterval(checkCountdown, 250);
     if (cdTimer && cdTimer.unref) cdTimer.unref();
