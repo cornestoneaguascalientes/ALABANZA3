@@ -430,19 +430,23 @@
     const T = () => topics(cfg.token);
 
     const isDirect = () => !!(peer && peer.open);
+    // El cupo de ntfy es POR RED (lo comparten la computadora y el celular): si no hay un celular a la vista, no se publica nada,
+    // para no gastarlo y que el celular pueda emparejarse y abrir el canal directo cuando llegue.
+    const phoneRecent = () => isDirect() || Date.now() - phoneAt < 180000;
     const limited = () => !isDirect() && Date.now() < limitUntil;
     const status = () => ({ enabled: cfg.enabled, relay: relayOk, direct: isDirect(), limited: limited(), phone: isDirect() || Date.now() - phoneAt < 150000, server: cfg.server });
     const emitStatus = () => listeners.forEach((fn) => { try { fn(status()); } catch (e) { /* noop */ } });
     const closePeer = (why) => { const p = peer; peer = null; if (p) p.close(why); };
     const send = (obj) => {
       if (isDirect() && peer.send(obj)) return Promise.resolve();          // canal directo: sin límites
+      if (!phoneRecent()) return Promise.resolve();                        // nadie escucha: no se gasta el cupo de ntfy
       if (Date.now() < limitUntil) return Promise.resolve();               // ntfy nos está limitando: no se insiste (insistir alarga el bloqueo); al terminar la espera se manda el estado más reciente
       return Relay.publish(cfg.server, T().st, obj).then(() => { limitStep = 0; }).catch((e) => {
         if (e && e.status === 429) {
           limitStep = Math.min(limitStep ? limitStep * 2 : 20000, 300000);   // espera creciente: 20 s, 40 s, 80 s … hasta 5 min
           limitUntil = Date.now() + Math.max(limitStep, (e.retryAfter || 0) * 1000);
           clearTimeout(retryT);
-          retryT = setTimeout(() => { sKey = ''; musicKey = ''; push(true, true); pushMusic(true, true); emitStatus(); }, limitUntil - Date.now() + 500);
+          retryT = setTimeout(() => { sKey = ''; musicKey = ''; if (phoneRecent()) { push(true, true); pushMusic(true, true); } emitStatus(); }, limitUntil - Date.now() + 500);
           emitStatus();
           return;
         }
@@ -495,10 +499,10 @@
 
     /** skipThrottle: no esperar el intervalo mínimo. always: mandarlo aunque no haya cambiado (saludo / latido) */
     function push(skipThrottle, always) {
-      if (!cfg.enabled || limited()) return;
+      if (!cfg.enabled || limited() || !phoneRecent()) return;
       const now = Date.now();
       clearTimeout(trail);
-      const wait = (isDirect() ? 150 : 1200) - (now - lastPush);      // directo: ~7 por segundo · ntfy: máximo uno cada ~1.2 s
+      const wait = (isDirect() ? 150 : 3000) - (now - lastPush);      // directo: ~7 por segundo · ntfy: máximo uno cada 3 s (siempre se manda el estado más reciente)
       if (!skipThrottle && wait > 0) { trail = setTimeout(() => push(true, always), wait); return; }
       const st = buildState();
       const key = JSON.stringify(st, (k, v) => (k === 'r' ? undefined : v));     // lo que falta de la cuenta cambia siempre: no cuenta
@@ -510,13 +514,13 @@
     // Música: se publica solo mientras el celular tiene abierta la pestaña Música (avisa con m:1 en cada ping)
     const wantsMusic = () => Date.now() - musicWantAt < 150000;
     function pushMusic(skipThrottle, always) {
-      if (!cfg.enabled || !wantsMusic() || limited()) return;
+      if (!cfg.enabled || !wantsMusic() || limited() || !phoneRecent()) return;
       clearTimeout(musicTrail);
       if (!always && Date.now() < musicQuietUntil) return;          // mientras mueves volúmenes no se contesta cada paso; el siguiente cambio lo manda
       const st = Music.state();
       const key = JSON.stringify(st, (k, v) => (k === 'pos' ? undefined : v));       // la posición cambia siempre: no cuenta como "cambio"
       if (!always && key === musicKey) return;
-      const wait = (isDirect() ? 250 : 1000) - (Date.now() - musicLast);
+      const wait = (isDirect() ? 250 : 2500) - (Date.now() - musicLast);
       if (!skipThrottle && wait > 0) { musicTrail = setTimeout(() => pushMusic(true, always), wait); return; }
       musicKey = key; musicLast = Date.now();
       send(st);
@@ -670,7 +674,6 @@
         emitStatus();
       }, 60000);
       musicTimer = setInterval(() => pushMusic(false), 1000);       // detecta cambios de música hechos en la computadora
-      push(true, true);
       emitStatus();
     }
     function stop() {
@@ -735,7 +738,7 @@
       const el = $('rm-status');
       if (!s.enabled) { el.textContent = '⏸ Desactivado'; el.style.color = ''; return; }
       if (s.direct) { el.textContent = '🟢 Celular conectado · directo ⚡ (sin límites)'; el.style.color = '#3fb950'; return; }
-      if (s.limited) { el.textContent = '⏳ ntfy está limitando los mensajes. Esperando a que se libere (no hace falta hacer nada)…'; el.style.color = '#ffb224'; return; }
+      if (s.limited) { el.textContent = '⏳ ntfy está limitando los mensajes de esta red (los comparten la computadora y el celular). Se libera solo; con la conexión directa ⚡ no pasa. Esperando…'; el.style.color = '#ffb224'; return; }
       if (!s.relay) { el.textContent = '🔴 Sin conexión con el servicio de mensajes (revisa el internet de la computadora)'; el.style.color = '#ff6b6b'; return; }
       el.textContent = s.phone ? '🟢 Celular conectado · por el servicio de mensajes (respaldo)' : '🟡 Listo. Esperando que el celular escanee el código…';
       el.style.color = s.phone ? '#3fb950' : '';
