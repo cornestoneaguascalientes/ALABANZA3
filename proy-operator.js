@@ -615,6 +615,36 @@
     $('pj-cd-label').value = C.settings.countdown.label;
   }
 
+  // ---------- Ajustes en submenús ----------
+  // El panel de Ajustes es largo: se reparte en submenús (Texto · Fondo · Logo · Cuenta · Salidas). Cada encabezado se asigna a uno.
+  const SET_TABS = [['texto', 'Texto'], ['fondo', 'Fondo'], ['logo', 'Logo'], ['cuenta', 'Cuenta'], ['salidas', 'Salidas']];
+  const SET_OF = { 'Texto': 'texto', 'Canciones y Biblia': 'texto', 'Cuenta regresiva': 'cuenta', 'Fondo detrás del texto': 'fondo', 'Fondos animados': 'fondo', 'Logo': 'logo', 'Salida Lower Third (OBS)': 'salidas', 'Vista de escenario': 'salidas' };
+  function organizeSettings() {
+    const panel = root.querySelector('.pj-panel[data-p="settings"]');
+    if (!panel || panel.querySelector('.pj-subtabs')) return;
+    const groups = {};
+    SET_TABS.forEach(([k]) => { groups[k] = document.createElement('div'); groups[k].className = 'pj-sub'; groups[k].dataset.s = k; });
+    let cur = 'texto';
+    [].slice.call(panel.children).forEach((el) => {
+      if (el.classList.contains('pj-h')) cur = SET_OF[el.textContent.replace(/\s+/g, ' ').trim()] || cur;
+      groups[cur].appendChild(el);                                 // mover un elemento conserva sus eventos
+    });
+    const bar = document.createElement('div');
+    bar.className = 'pj-subtabs'; bar.setAttribute('role', 'tablist');
+    bar.innerHTML = SET_TABS.map(([k, l]) => '<button type="button" role="tab" class="pj-subtab" data-s="' + k + '">' + l + '</button>').join('');
+    panel.appendChild(bar);
+    SET_TABS.forEach(([k]) => panel.appendChild(groups[k]));
+    const show = (k) => {
+      try { localStorage.setItem('alabanza.setTab', k); } catch (e) { /* noop */ }
+      bar.querySelectorAll('.pj-subtab').forEach((b) => { const on = b.dataset.s === k; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); });
+      panel.querySelectorAll('.pj-sub').forEach((g) => { g.hidden = g.dataset.s !== k; });
+    };
+    bar.addEventListener('click', (e) => { const b = e.target.closest('.pj-subtab'); if (b) show(b.dataset.s); });
+    let saved = 'texto';
+    try { saved = localStorage.getItem('alabanza.setTab') || 'texto'; } catch (e) { /* noop */ }
+    show(SET_TABS.some(([k]) => k === saved) ? saved : 'texto');
+  }
+
   function switchTab(name) {
     ui.tab = name;
     root.querySelectorAll('.pj-tab').forEach((t) => { const on = t.dataset.tab === name; t.classList.toggle('on', on); t.setAttribute('aria-selected', String(on)); });
@@ -684,6 +714,7 @@
       C.addItem(Items.song({ id: 'lib-' + s.id, source: 'library', title: s.title, key: e.toneForService || s.originalKey, lyrics: s.lyrics }, songOpts()));
       n++;
     });
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date || '')) { C.service.day = date; C.save(); }     // el servicio es de esa fecha: se vacía solo cuando ese día pase
     toast(n + ' canciones agregadas del setlist ' + date);
     render();
   }
@@ -1183,11 +1214,22 @@
     root = $('proy-root');
     if (!root) return;
     root.innerHTML = template();
+    organizeSettings();
     ch = P.channel();
     C = P.createController({ channel: ch });
     C.getMedia = (id) => ui.media.find((m) => m.id === id) || null;
     await C.init();
     await loadLocal();
+    if (C.autoCleared) toast('Se vació el orden del servicio del ' + C.autoCleared.day + ' (' + C.autoCleared.n + ' elementos), porque ese día ya pasó');
+    // Si la pestaña estuvo dormida varias horas (p. ej. de un jueves al siguiente), también se revisa al volver
+    let hiddenAt = 0;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { hiddenAt = Date.now(); return; }
+      if (hiddenAt && Date.now() - hiddenAt > 6 * 3600 * 1000) {
+        const r = C.clearStale();
+        if (r) { C.changed(true); ui.sel = 0; render(); toast('Se vació el orden del servicio del ' + r.day + ' (' + r.n + ' elementos), porque ese día ya pasó'); }
+      }
+    });
 
     liveR = P.Render.mount($('pj-mon-live'), { mode: 'pantalla', muted: true });
     prevR = P.Render.mount($('pj-mon-prev'), { mode: 'pantalla', muted: true });
