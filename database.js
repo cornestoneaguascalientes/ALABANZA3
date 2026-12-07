@@ -192,6 +192,23 @@
     return true;
   }
 
+  // ---------- Diapositivas propias de cada canción (hoja «Diapositivas» de Google Sheets) ----------
+  /** Todas las versiones para proyectar: { 'lib-12': { slides: [{label, text}], h, at } } */
+  async function getLayouts() {
+    const r = await call('getLayouts');
+    const out = {};
+    (r.layouts || []).forEach((row) => {
+      try { const d = JSON.parse(row.json); if (d && Array.isArray(d.slides)) out[String(row.id)] = d; } catch (e) { /* fila dañada: se ignora */ }
+    });
+    return out;
+  }
+  /** Guarda (o borra, si data es null) la versión para proyectar de una canción. Pide el modo administrador. */
+  async function saveLayout(id, data) {
+    if (!adminPin) throw new Error('Activa el modo administrador para guardar las diapositivas en Google Sheets');
+    await call('saveLayout', { id: String(id), json: data ? JSON.stringify(data) : '' }, true);
+    return true;
+  }
+
   // ---------- Administración ----------
   /** Valida el PIN en el servidor. Devuelve true/false. */
   async function verifyAdminPin(pin) {
@@ -244,7 +261,7 @@
     initialize, refresh, getAllSongs, getSongById, searchSongs,
     getSetlistEntries, getSetlistDates, saveSetlist,
     verifyAdminPin, setAdminMode, isAdminMode,
-    addSong, updateSong, deleteSong, getTimes, saveTimes,
+    addSong, updateSong, deleteSong, getTimes, saveTimes, getLayouts, saveLayout,
     isLoaded: () => loaded,
     isOffline: () => offline
   };
