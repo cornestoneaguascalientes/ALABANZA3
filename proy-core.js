@@ -458,10 +458,67 @@
   const Slides = { songToSlides, textToSlides, bibleSlides, stripChords, labelOf, cleanText, sectionColor, lyricsOf, balanced };
   Proy.Slides = Slides;
 
+  /**
+   * Diapositivas PROPIAS de cada canción, solo para proyectar (la letra de la biblioteca no se toca).
+   * map[idCanción] = { slides: [{ label, text }], h: huella de la letra con la que se hizo, at: fecha }.
+   * Se guarda en este equipo y, si la consola lo conecta (setSaver), también en Google Sheets.
+   */
+  const Layouts = (() => {
+    const KEY = 'alabanza.layouts.v1';
+    let map = {};
+    try { const j = JSON.parse(localStorage.getItem(KEY)); if (j && typeof j === 'object') map = j; } catch (e) { /* noop */ }
+    const subs = new Set(), timers = {};
+    let saver = null;
+    const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(map)); } catch (e) { /* noop */ } };
+    const emitL = () => subs.forEach((f) => { try { f(); } catch (e) { /* noop */ } });
+    /** Huella de la letra SIN acordes ni espacios de más: cambia solo si cambian las palabras */
+    const hash = (lyrics) => {
+      const t = cleanText(lyrics || '').split('\n').map(stripChords).join('\n').replace(/\s+/g, ' ').trim();
+      let h = 5381;
+      for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0;
+      return (h >>> 0).toString(36) + ':' + t.length;
+    };
+    function push(id) {
+      if (!saver) return;
+      clearTimeout(timers[id]);                                    // un solo envío cuando se deja de editar
+      timers[id] = setTimeout(() => { Promise.resolve().then(() => saver(id, map[id] || null)).catch((e) => { if (L.onError) L.onError(e); }); }, 1200);
+    }
+    const L = {
+      get: (id) => map[String(id)] || null,
+      has: (id) => !!map[String(id)],
+      all: () => map,
+      hash,
+      set(id, slides, lyrics) {
+        id = String(id);
+        const clean = (slides || []).map((s) => ({ label: String(s.label || '').slice(0, 40), text: String(s.text == null ? '' : s.text).slice(0, 2000) }));
+        if (!clean.length) delete map[id]; else map[id] = { slides: clean, h: hash(lyrics), at: Date.now() };
+        persist(); push(id); emitL();
+      },
+      clear(id) { id = String(id); delete map[id]; persist(); push(id); emitL(); },
+      /** Mezcla lo que llegó de Google Sheets: gana lo más reciente */
+      merge(remote) {
+        let n = 0;
+        Object.keys(remote || {}).forEach((id) => { const r = remote[id], l = map[id]; if (r && Array.isArray(r.slides) && (!l || (r.at || 0) > (l.at || 0))) { map[id] = r; n++; } });
+        if (n) { persist(); emitL(); }
+        return n;
+      },
+      setSaver(fn) { saver = fn; },
+      onChange(fn) { subs.add(fn); return () => subs.delete(fn); },
+      onError: null
+    };
+    return L;
+  })();
+  Proy.Layouts = Layouts;
+
   // Elementos del orden del servicio
   const Items = {
     song(song, opts) {
-      return { id: uid(), type: 'song', title: song.title || 'Canción', meta: { songId: String(song.id), source: song.source || 'local', key: song.key || song.originalKey || '', lyrics: lyricsOf(song) }, slides: songToSlides(song, opts) };
+      const lyr = lyricsOf(song), lay = Layouts.get(String(song.id));
+      // Si la canción tiene sus diapositivas propias (hechas en «Editar diapositivas») se usan esas; si no, el corte automático
+      const slides = lay
+        ? lay.slides.map((s) => ({ id: uid(), kind: 'song', label: s.label, part: '', color: sectionColor(s.label), text: s.text }))
+        : songToSlides(song, opts);
+      return { id: uid(), type: 'song', title: song.title || 'Canción', meta: { songId: String(song.id), source: song.source || 'local', key: song.key || song.originalKey || '', lyrics: lyr, custom: !!lay }, slides };
     },
     bible(ref, versionIds, opts) {
       const r = bibleSlides(ref, versionIds, opts);
@@ -812,9 +869,9 @@
 
     // ---------- Mensajes de las salidas ----------
     ch.on((m) => {
-      if (!m || m.t !== 'hello') return;
+      if (!m || (m.t !== 'hello' && m.t !== 'fs')) return;
       const known = C.outputs.has(m.id);
-      C.outputs.set(m.id, { mode: m.mode, seen: Date.now() });
+      C.outputs.set(m.id, { mode: m.mode, seen: Date.now(), fs: m.fs });
       if (!known) { publish(); emit(); }
     });
     const connected = () => {
