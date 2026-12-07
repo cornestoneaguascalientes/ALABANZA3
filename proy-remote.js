@@ -483,6 +483,8 @@
         st: null,
         list: serv.slice(0, 40).map((x) => [clip(x.title, 28), typeCode(x), C.slidesOf(x).length]),
         cur: cur ? [cur.item, cur.slide] : null,
+        ty: it ? it.type : '',                          // song | bible | text…: para mostrar las diapositivas en la pestaña que corresponde
+        tt: it ? clip(it.title, 40) : '',
         q: sm ? 0 : 1,                                  // 1 = elemento suelto (canción o versículos fuera del orden): se mueve con 'goq'
         sl: it ? C.slidesOf(it).slice(0, 30).map((s) => clip(plain(s).replace(/\n/g, ' '), 18)) : []
       };
