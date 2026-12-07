@@ -90,7 +90,7 @@
         <textarea id="pj-edit-text" class="pj-in" rows="3" placeholder="Proyecta una diapositiva y corrígela aquí; la salida cambia al instante"></textarea>
         <label class="pj-inl">Tamaño de esta diapositiva <input id="pj-edit-size" type="range" min="40" max="180" value="100"> <output id="pj-edit-size-v">100%</output></label>
       </div>
-      <div class="pj-h"><span id="pj-slides-title">Diapositivas</span> <span class="pj-h-btns"><button class="pj-btn sm" id="pj-bible-more" type="button" hidden>+ Más versículos</button> <button class="pj-btn sm" id="pj-quick-add" type="button" hidden>+ Agregar al orden</button></span></div>
+      <div class="pj-h"><span id="pj-slides-title">Diapositivas</span> <span class="pj-h-btns"><button class="pj-btn sm" id="pj-slides-edit" type="button" hidden title="Cambia cómo se proyecta esta canción (no cambia la biblioteca)">▤ Editar diapositivas</button> <button class="pj-btn sm" id="pj-bible-more" type="button" hidden>+ Más versículos</button> <button class="pj-btn sm" id="pj-quick-add" type="button" hidden>+ Agregar al orden</button></span></div>
       <div class="pj-slides" id="pj-slides"></div>
     </section>
 
@@ -277,13 +277,19 @@
     const outs = C.connected();
     const n = (m) => outs.filter((o) => o.mode === m).length;
     const parts = [];
-    if (n('pantalla')) parts.push('Proyección ✓');
+    const scr = outs.filter((o) => o.mode === 'pantalla');
+    const notFs = scr.length && scr.every((o) => o.fs === false);            // la pantalla está abierta pero no en pantalla completa
+    if (n('pantalla')) parts.push(notFs ? 'Proyección ⚠ sin pantalla completa' : 'Proyección ✓');
+    if (fsWas === true && notFs) toast('La pantalla de proyección salió de pantalla completa. Haz clic en ella (o presiona F) para volver a ponerla', 'error');
+    fsWas = scr.length ? !notFs : null;
     if (n('lower')) parts.push('Lower Third ✓');
     if (n('escenario')) parts.push('Escenario ✓');
     const el = $('pj-outs');
     el.textContent = parts.length ? parts.join(' · ') : 'Sin pantallas abiertas';
-    el.classList.toggle('on', parts.length > 0);
+    el.classList.toggle('on', parts.length > 0 && !notFs);
+    el.classList.toggle('warn', !!notFs);
   }
+  let fsWas = null;
 
   const TYPE_CLS = (t) => 't-' + t;
 
@@ -307,6 +313,7 @@
     $('pj-slides-title').textContent = quickView ? 'Cita rápida (fuera del orden)' : (item ? item.title : 'Diapositivas');
     $('pj-quick-add').hidden = !quickView;
     $('pj-bible-more').hidden = !(item && item.type === 'bible' && item.meta && item.meta.ref);
+    $('pj-slides-edit').hidden = !(item && item.type === 'song' && item.meta);
     const box = $('pj-slides');
     if (!item) { box.innerHTML = '<div class="pj-empty">Elige un elemento del orden.</div>'; return; }
     const prevTop = box.scrollTop;
@@ -505,7 +512,7 @@
     const list = allSongs().filter((s) => !q || norm(s.title).includes(q) || norm(P.Slides.stripChords(s.lyrics || '')).includes(q)).slice(0, 80);
     $('pj-songs').innerHTML = list.length ? list.map((s) =>
       `<li class="pj-song" data-id="${esc(s.id)}"><span class="pj-song-t">${esc(s.title)}</span><span class="pj-tag ${s.source}">${s.source === 'local' ? 'local' : 'app'}</span>
-        <span class="pj-song-b">${s.source === 'local' ? '<button type="button" data-act="edit" aria-label="Editar">✎</button>' : ''}<button type="button" data-act="add" aria-label="Agregar al orden">+</button></span></li>`).join('')
+        <span class="pj-song-b">${s.source === 'local' ? '<button type="button" data-act="edit" aria-label="Editar">✎</button>' : ''}<button type="button" data-act="slides" aria-label="Editar diapositivas" title="Editar cómo se proyectan sus diapositivas (no cambia la biblioteca)">▤</button><button type="button" data-act="add" aria-label="Agregar al orden">+</button></span></li>`).join('')
       : '<li class="pj-empty">Sin canciones. Usa «Nueva canción», o «Cargar datos de ejemplo» en la pestaña Datos.</li>';
   }
 
@@ -613,6 +620,144 @@
     });
     $('pj-cd-min').value = C.settings.countdown.minutes;
     $('pj-cd-label').value = C.settings.countdown.label;
+  }
+
+
+  // ============================================================
+  // Diapositivas propias de cada canción (solo para proyectar; la biblioteca no se toca)
+  // ============================================================
+  let se = null;                                                     // { id, song, slides:[{label,text}], undo:[], t }
+  const slOrig = (song) => P.Slides.songToSlides(song, songOpts()).map((s) => ({ label: s.label, text: s.text }));
+  const slCopy = (a) => a.map((s) => ({ label: s.label, text: s.text }));
+  const isAdmin = () => !!(window.Database && Database.isAdminMode && Database.isAdminMode());
+
+  /** Vuelve a armar las diapositivas de las canciones que ya están en el orden / en pantalla, con la versión nueva */
+  function reapplyLayouts(onlyId) {
+    const fix = (it, idx, quick) => {
+      if (!it || it.type !== 'song' || !it.meta) return;
+      if (onlyId && String(it.meta.songId) !== String(onlyId)) return;
+      const song = allSongs().find((s) => String(s.id) === String(it.meta.songId));
+      if (!song) return;
+      const ni = Items.song(song, songOpts());
+      it.slides = ni.slides; it.meta.custom = ni.meta.custom;
+      const cur = C.cursor;
+      if (cur && ((quick && C.mode === 'quick') || (!quick && C.mode === 'service' && cur.item === idx)) && cur.slide >= it.slides.length) cur.slide = Math.max(0, it.slides.length - 1);
+    };
+    C.service.items.forEach((it, i) => fix(it, i, false));
+    if (C.quick && C.quick.items) C.quick.items.forEach((it) => fix(it, 0, true));
+    C.save(); C.changed(true);
+  }
+
+  function slideDialog() {
+    let d = document.getElementById('pj-sl-dlg');
+    if (d) return d;
+    d = document.createElement('dialog');
+    d.id = 'pj-sl-dlg';
+    d.innerHTML = '<div class="sl-wrap">' +
+      '<div class="sl-top"><h3 id="sl-title">Diapositivas</h3><span class="sl-state" id="sl-state"></span><button class="pj-btn sm" id="sl-close" type="button">Cerrar ✕</button></div>' +
+      '<p class="pj-help">Esto cambia solo cómo se <b>proyecta</b> esta canción: la letra de la biblioteca no se toca. Escribe lo que quieras en cada diapositiva, pártelas, júntalas o agrega más. Se guarda solo.</p>' +
+      '<div class="sl-warn" id="sl-warn" hidden></div>' +
+      '<div class="sl-tools"><button class="pj-btn sm" id="sl-undo" type="button">↶ Deshacer</button><button class="pj-btn sm danger" id="sl-reset" type="button">Volver a la original</button></div>' +
+      '<div class="sl-list" id="sl-list"></div>' +
+      '<button class="pj-btn sm" id="sl-add" type="button">+ Agregar diapositiva al final</button>' +
+      '<datalist id="sl-labels"><option value="Intro"><option value="Verso 1"><option value="Verso 2"><option value="Pre-coro"><option value="Coro"><option value="Puente"><option value="Final"><option value="Letra"></datalist></div>';
+    document.body.appendChild(d);
+    const q = (id) => d.querySelector('#' + id);
+    q('sl-close').onclick = () => d.close();
+    q('sl-add').onclick = () => { slSnap(); se.slides.push({ label: se.slides.length ? se.slides[se.slides.length - 1].label : 'Letra', text: '' }); slCommit(); slRender(); };
+    q('sl-undo').onclick = () => { const u = se.undo.pop(); if (!u) return; se.slides = u; slCommit(); slRender(); };
+    q('sl-reset').onclick = () => {
+      if (!confirm('¿Volver a la división original de «' + se.song.title + '»? Se pierden tus cambios de esta canción.')) return;
+      slSnap(); P.Layouts.clear(se.id); se.slides = slOrig(se.song); reapplyLayouts(se.id); slRender(); slState('Se restauró la original');
+    };
+    const list = q('sl-list');
+    list.addEventListener('input', (e) => {
+      const card = e.target.closest('.sl-card'); if (!card || !se) return;
+      const i = Number(card.dataset.i), f = e.target.dataset.f;
+      if (f === 'text' || f === 'label') {
+        se.slides[i][f] = e.target.value;
+        if (f === 'text') e.target.rows = Math.max(2, Math.min(9, e.target.value.split('\n').length));
+        if (f === 'label') card.style.setProperty('--c', P.Slides.sectionColor(e.target.value));
+        clearTimeout(se.t); se.t = setTimeout(slCommit, 600);
+      }
+    });
+    list.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); const card = e.target.closest('.sl-card'); if (!b || !card || !se) return;
+      const i = Number(card.dataset.i), a = b.dataset.a, S = se.slides;
+      if (a === 'split') {
+        const ta = card.querySelector('textarea'), pos = ta.selectionStart, txt = S[i].text;
+        const A = txt.slice(0, pos).replace(/\s+$/, ''), B = txt.slice(pos).replace(/^\s+/, '');
+        if (!A || !B) { toast('Pon el cursor dentro del texto, donde quieras partirla', 'error'); return; }
+        slSnap(); S.splice(i, 1, { label: S[i].label, text: A }, { label: S[i].label, text: B });
+      } else if (a === 'merge') {
+        if (i >= S.length - 1) { toast('No hay una siguiente para juntar', 'error'); return; }
+        slSnap(); S.splice(i, 2, { label: S[i].label, text: (S[i].text + '\n' + S[i + 1].text).replace(/^\n+|\n+$/g, '') });
+      } else if (a === 'up' && i > 0) { slSnap(); [S[i - 1], S[i]] = [S[i], S[i - 1]]; }
+      else if (a === 'down' && i < S.length - 1) { slSnap(); [S[i + 1], S[i]] = [S[i], S[i + 1]]; }
+      else if (a === 'dup') { slSnap(); S.splice(i + 1, 0, { label: S[i].label, text: S[i].text }); }
+      else if (a === 'add') { slSnap(); S.splice(i + 1, 0, { label: S[i].label, text: '' }); }
+      else if (a === 'del') { slSnap(); S.splice(i, 1); }
+      else return;
+      slCommit(); slRender();
+    });
+    return d;
+  }
+  function slSnap() { se.undo.push(slCopy(se.slides)); if (se.undo.length > 30) se.undo.shift(); }
+  function slState(t) { const el = document.getElementById('sl-state'); if (el) el.textContent = t || ''; }
+  function slCommit() {
+    if (!se) return;
+    clearTimeout(se.t);
+    P.Layouts.set(se.id, se.slides, se.song.lyrics);
+    reapplyLayouts(se.id);
+    slState('✓ Guardado');
+    const u = document.getElementById('sl-undo'); if (u) u.disabled = !se.undo.length;
+  }
+  function slRender() {
+    const d = slideDialog(), list = d.querySelector('#sl-list');
+    d.querySelector('#sl-title').textContent = 'Diapositivas · ' + se.song.title;
+    const S = se.slides;
+    list.innerHTML = S.length ? S.map((s, i) =>
+      '<div class="sl-card" data-i="' + i + '" style="--c:' + P.Slides.sectionColor(s.label) + '">' +
+      '<div class="sl-head"><span class="sl-n">' + (i + 1) + '</span><input class="pj-in sm" data-f="label" list="sl-labels" maxlength="40" value="' + esc(s.label) + '" aria-label="Nombre de la diapositiva">' +
+      '<span class="sl-btns"><button type="button" data-a="up" title="Subir">▲</button><button type="button" data-a="down" title="Bajar">▼</button>' +
+      '<button type="button" data-a="split" title="Parte esta diapositiva en dos, donde tengas el cursor">✂ Partir aquí</button>' +
+      '<button type="button" data-a="merge" title="Junta esta diapositiva con la siguiente">⤓ Juntar</button>' +
+      '<button type="button" data-a="dup" title="Duplicar">⧉</button><button type="button" data-a="add" title="Agregar una vacía debajo">＋</button><button type="button" data-a="del" title="Borrar">🗑</button></span></div>' +
+      '<textarea class="pj-in" data-f="text" rows="' + Math.max(2, Math.min(9, s.text.split('\n').length)) + '">' + esc(s.text) + '</textarea></div>').join('')
+      : '<div class="pj-empty">Esta canción no tiene diapositivas. Agrega una abajo.</div>';
+    // La letra de la biblioteca cambió después de hacer esta versión (el aviso es solo para el administrador)
+    const lay = P.Layouts.get(se.id), warn = d.querySelector('#sl-warn');
+    const stale = !!(lay && lay.h !== P.Layouts.hash(se.song.lyrics)) && isAdmin();
+    warn.hidden = !stale;
+    if (stale) {
+      warn.innerHTML = '⚠ La letra de esta canción cambió en la biblioteca desde que hiciste esta versión para proyectar. <button type="button" class="pj-btn sm" id="sl-keep">Conservar mi versión</button> o usa «Volver a la original».';
+      warn.querySelector('#sl-keep').onclick = () => { slCommit(); slRender(); toast('Se conserva tu versión'); };
+    }
+    const u = d.querySelector('#sl-undo'); if (u) u.disabled = !se.undo.length;
+  }
+  function openSlideEditor(songId) {
+    const song = allSongs().find((s) => String(s.id) === String(songId));
+    if (!song) { toast('No encontré esa canción', 'error'); return; }
+    const lay = P.Layouts.get(String(song.id));
+    se = { id: String(song.id), song, slides: lay ? slCopy(lay.slides) : slOrig(song), undo: [], t: null };
+    const d = slideDialog();
+    slRender(); slState(lay ? 'Versión propia' : 'Original (se guarda al cambiar algo)');
+    if (!d.open) d.showModal();
+  }
+
+  /** Solo en modo administrador: avisa si la letra de la biblioteca ya no coincide con la versión para proyectar */
+  const staleWarned = new Set();
+  function checkLayouts() {
+    if (!isAdmin()) return;
+    const all = P.Layouts.all(), names = [];
+    Object.keys(all).forEach((id) => {
+      const s = allSongs().find((x) => String(x.id) === id);
+      if (!s || all[id].h === P.Layouts.hash(s.lyrics)) return;
+      const key = id + '|' + all[id].h + '|' + P.Layouts.hash(s.lyrics);
+      if (staleWarned.has(key)) return;
+      staleWarned.add(key); names.push(s.title);
+    });
+    if (names.length) toast('La letra cambió en la biblioteca y ya no coincide con la versión para proyectar de: ' + names.slice(0, 3).join(', ') + (names.length > 3 ? '…' : '') + '. Revísala con ▤ Diapositivas.', 'error');
   }
 
   // ---------- Ajustes en submenús ----------
@@ -1019,6 +1164,7 @@
       if (!li) return;
       const btn = e.target.closest('button');
       if (btn && btn.dataset.act === 'edit') openSongDialog(li.dataset.id);
+      else if (btn && btn.dataset.act === 'slides') openSlideEditor(li.dataset.id);
       else addSong(li.dataset.id, false);
     });
     $('pj-songs').addEventListener('dblclick', (e) => { const li = e.target.closest('.pj-song'); if (li && !e.target.closest('button')) addSong(li.dataset.id, true); });
@@ -1039,6 +1185,7 @@
     $('pj-bible-add').onclick = () => { if (ui.lastBible) { addToService(JSON.parse(JSON.stringify(ui.lastBible)), false); toast('Cita agregada al orden'); } else bibleMsg('Aún no has proyectado ninguna cita.', true); };
     $('pj-bible-file').onclick = () => $('pj-bible-input').click();
     $('pj-bible-more').onclick = () => bibleMore(5);
+    $('pj-slides-edit').onclick = () => { const it = (C.mode === 'quick' && !ui.viewService) ? C.quick.items[0] : C.service.items[ui.sel]; if (it && it.meta) openSlideEditor(it.meta.songId); };
     $('pj-remote').onclick = async () => {
       try { const h = await ensureRemote(); P.Remote.openDialog(h); } catch (e) { toast(e.message, 'error'); }
     };
@@ -1220,6 +1367,18 @@
     C.getMedia = (id) => ui.media.find((m) => m.id === id) || null;
     await C.init();
     await loadLocal();
+    // Versiones para proyectar: se guardan en Google Sheets (solo canciones de la biblioteca) y se traen al abrir
+    let layErr = 0;
+    P.Layouts.setSaver((id, data) => (String(id).indexOf('lib-') === 0 && window.Database ? Database.saveLayout(id, data) : Promise.resolve()));
+    P.Layouts.onError = (e) => { if (Date.now() - layErr > 15000) { layErr = Date.now(); toast('Se guardó en este equipo, pero no en Google Sheets: ' + ((e && e.message) || 'sin conexión'), 'error'); } };
+    try {
+      Database.initialize().then(() => Database.getLayouts()).then((m) => {
+        const n = P.Layouts.merge(m);
+        if (n) { reapplyLayouts(); toast(n + ' versión(es) para proyectar traídas de Google Sheets'); }
+        checkLayouts();
+      }).catch(() => {});
+    } catch (e) { /* noop */ }
+    window.addEventListener('admin:change', (ev) => { if (ev.detail) checkLayouts(); });
     if (C.autoCleared) toast('Se vació el orden del servicio del ' + C.autoCleared.day + ' (' + C.autoCleared.n + ' elementos), porque ese día ya pasó');
     // Si la pestaña estuvo dormida varias horas (p. ej. de un jueves al siguiente), también se revisa al volver
     let hiddenAt = 0;
