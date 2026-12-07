@@ -385,3 +385,26 @@ input[type="color"].pj-in { padding: 2px; height: 36px; }
 .pj-subtab.on { background: var(--white); color: var(--bg); border-color: var(--white); }
 .pj-sub[hidden] { display: none; }
 .pj-sub > .pj-h:first-child { margin-top: 0; }
+
+/* Aviso de la consola: la pantalla de proyección salió de pantalla completa */
+.pj-outs.warn { color: #ffb224; border-color: #ffb224; }
+
+/* ===== Editor de diapositivas de una canción ===== */
+#pj-sl-dlg { width: min(900px, 96vw); max-height: 94vh; padding: 0; border: 1px solid var(--line-2); border-radius: 14px; background: var(--bg); color: var(--white); }
+#pj-sl-dlg::backdrop { background: rgba(0, 0, 0, .65); }
+#pj-sl-dlg .sl-wrap { display: flex; flex-direction: column; gap: 10px; padding: 14px; max-height: 94vh; overflow: auto; }
+#pj-sl-dlg .sl-top { display: flex; align-items: center; gap: 10px; position: sticky; top: -14px; background: var(--bg); padding: 4px 0; z-index: 2; }
+#pj-sl-dlg .sl-top h3 { margin: 0; flex: 1; font-size: 16px; }
+#pj-sl-dlg .sl-state { font-size: 12px; opacity: .75; }
+#pj-sl-dlg .sl-tools { display: flex; gap: 8px; flex-wrap: wrap; }
+#pj-sl-dlg .sl-warn { padding: 8px 10px; border: 1px solid #ffb224; border-radius: 8px; color: #ffb224; font-size: 13px; }
+#pj-sl-dlg .sl-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 10px; }
+#pj-sl-dlg .sl-card { border: 1px solid var(--line-2); border-left: 6px solid var(--c, #888); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+#pj-sl-dlg .sl-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#pj-sl-dlg .sl-n { font-weight: 800; opacity: .7; min-width: 18px; }
+#pj-sl-dlg .sl-head input { flex: 1 1 110px; min-width: 0; }
+#pj-sl-dlg .sl-btns { display: flex; gap: 4px; flex-wrap: wrap; }
+#pj-sl-dlg .sl-btns button { min-height: 28px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: 8px; background: transparent; color: inherit; font-size: 12px; cursor: pointer; }
+#pj-sl-dlg .sl-btns button:hover { background: var(--s2, rgba(255,255,255,.08)); }
+#pj-sl-dlg textarea { width: 100%; box-sizing: border-box; resize: vertical; font-size: 14px; line-height: 1.35; }
+@media (max-width: 760px) { #pj-sl-dlg .sl-list { grid-template-columns: 1fr; } }
