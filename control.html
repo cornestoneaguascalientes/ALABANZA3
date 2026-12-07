@@ -89,6 +89,7 @@
     .bpmrow { display: grid; grid-template-columns: 1fr 1fr 1.4fr 1fr 1fr; gap: 6px; margin-top: 8px; align-items: center; }
     .bpmrow .bv { text-align: center; font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; }
     .stagebox { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--green); border-radius: 12px; }
+    input[type=checkbox] { width: 22px; height: 22px; min-width: 22px; padding: 0; margin: 0 8px 0 0; vertical-align: middle; flex: none; accent-color: #fff; }
     .lrow { display: flex; gap: 6px; margin: 4px 0; }
     .lrow .ltitle { flex: 1; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid #555; background: transparent; color: inherit; font: inherit; }
     .lrow .ltitle small { opacity: .65; }
@@ -148,6 +149,7 @@
     </div>
 
     <div class="panel" id="p-canciones">
+      <h4 id="lib-sl-h" hidden></h4><div class="chips" id="lib-sl"></div>
       <input id="lq" type="search" placeholder="Buscar por título o letra…" autocomplete="off" enterkeyhint="search">
       <label class="help" style="display:block;margin:6px 0"><input type="checkbox" id="lq-seq"> Solo las que tienen secuencia</label>
       <p class="help" id="lq-info"></p>
@@ -160,6 +162,7 @@
       <div class="two"><button class="btn" id="b-bstage" type="button">👁 Ver previa</button><button class="btn primary" id="b-bgo" type="button">Proyectar</button></div>
       <div class="stagebox" id="stagebox" hidden><div class="lab" id="stage-t"></div><div class="txt small" id="stage-x"></div><div class="chips" id="stage-sl"></div>
         <button class="btn primary block" id="b-bproj" type="button">Proyectar esta previa</button></div>
+      <h4 id="bib-sl-h" hidden>Diapositivas que se están proyectando</h4><div class="chips" id="bib-sl"></div>
       <button class="btn block" id="b-bmore" type="button">+ Más versículos (los siguientes 5)</button>
       <p class="help">«Ver previa» solo la muestra en la computadora para que la revises; «Proyectar» la manda a la pantalla.</p>
     </div>
@@ -477,13 +480,22 @@
         li.appendChild(b); ul.appendChild(li);
       });
       if (!(s.list || []).length) { var e = document.createElement('li'); e.className = 'help'; e.textContent = 'No hay elementos en el orden del servicio de la computadora.'; ul.appendChild(e); }
-      var ch = $('slides'); ch.textContent = ''; $('sl-h').hidden = !(s.sl && s.sl.length && s.cur);
-      if (s.cur) (s.sl || []).forEach(function (x, j) {
-        var b = document.createElement('button'); b.type = 'button'; b.className = 'sl' + (s.cur[1] === j ? ' cur' : '');
-        var n = document.createElement('b'); n.textContent = (j + 1); b.appendChild(n); b.appendChild(document.createTextNode(x));
-        b.onclick = function () { cmd(s.q ? { a: 'goq', j: j } : { a: 'go', i: s.cur[0], j: j }); };
-        ch.appendChild(b);
-      });
+      // Las diapositivas de lo que se proyecta: en «Orden» siempre; y también dentro de Biblia (si es una cita) y de Canciones (si es una canción)
+      function fillChips(box, on) {
+        box.textContent = '';
+        if (!on || !s.cur) return;
+        (s.sl || []).forEach(function (x, j) {
+          var b = document.createElement('button'); b.type = 'button'; b.className = 'sl' + (s.cur[1] === j ? ' cur' : '');
+          var n = document.createElement('b'); n.textContent = (j + 1); b.appendChild(n); b.appendChild(document.createTextNode(x));
+          b.onclick = function () { cmd(s.q ? { a: 'goq', j: j } : { a: 'go', i: s.cur[0], j: j }); };
+          box.appendChild(b);
+        });
+      }
+      var hasSl = !!(s.sl && s.sl.length && s.cur);
+      $('sl-h').hidden = !hasSl; fillChips($('slides'), hasSl);
+      var onBib = hasSl && s.ty === 'bible', onSong = hasSl && s.ty === 'song';
+      $('bib-sl-h').hidden = !onBib; fillChips($('bib-sl'), onBib);
+      $('lib-sl-h').hidden = !onSong; $('lib-sl-h').textContent = onSong ? 'Diapositivas · ' + (s.tt || 'canción') : ''; fillChips($('lib-sl'), onSong);
 
       // previa de la Biblia
       $('stagebox').hidden = !s.st;
