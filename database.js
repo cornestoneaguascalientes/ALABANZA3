@@ -11,7 +11,7 @@
 
   const CONFIG = {
     // Pega aquí la URL de tu implementación de Apps Script (termina en /exec)
-    GOOGLE_APPS_SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbwn7bZ5T4hLXqqCxVb0hhs5MKHuSSXabMH-rUWlEgLS71zYviAO_PzPxjlPb24lFfvnfw/exec',
+    GOOGLE_APPS_SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbyQBigNkIQLUPA2hATOKh9mNaQG8tT9l7MP4NuKhdOt-XftUjwzpaFytbHNkJzMgLujTg/exec',
     REQUEST_TIMEOUT: 25000,
     CACHE_KEY: 'alabanza.cache.v1'
   };
