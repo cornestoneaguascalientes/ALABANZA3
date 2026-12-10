@@ -209,6 +209,7 @@
       <h4>Pad</h4>
       <div class="two"><button class="btn" id="pad-toggle" type="button">▶ Pad</button><input type="range" id="pad-vol" min="0" max="100" value="50" aria-label="Volumen del pad"></div>
       <div class="keys" id="pad-keys"></div>
+      <div class="keys" id="pad-styles" style="margin-top:6px"></div>
 
       <h4>Metrónomo</h4>
       <div class="bpmrow"><button class="btn" id="bpm-m5" type="button">−5</button><button class="btn" id="bpm-m1" type="button">−1</button><div class="bv" id="bpm-v">120</div><button class="btn" id="bpm-p1" type="button">+1</button><button class="btn" id="bpm-p5" type="button">+5</button></div>
@@ -590,6 +591,7 @@
         $('pad-toggle').classList.toggle('on', !!s.pad.on); $('pad-toggle').textContent = (s.pad.on ? '■ Pad ' : '▶ Pad ') + s.pad.tone;
         if (!drag.pad) $('pad-vol').value = s.pad.vol;
         [].forEach.call(document.querySelectorAll('#pad-keys .btn'), function (b) { b.classList.toggle('on', b.dataset.k === s.pad.tone); });
+        [].forEach.call(document.querySelectorAll('#pad-styles .btn'), function (b) { b.classList.toggle('on', b.dataset.k === s.pad.st); });
       }
       if (s.met) {
         $('met-toggle').classList.toggle('on', !!s.met.on); $('met-toggle').textContent = s.met.on ? '■ Metrónomo' : '▶ Metrónomo';
@@ -621,6 +623,7 @@
     $('sq-cancel').onclick = function () { cmd({ a: 'sq.cancel' }); };
     $('sq-clear').onclick = function () { if (confirm('¿Borrar los tiempos de esta canción?')) cmd({ a: 'sq.clear' }); };
     $('pad-toggle').onclick = function () { cmd({ a: 'pad.toggle' }); };
+    [['eter', 'Etéreo'], ['calido', 'Cálido'], ['oscuro', 'Oscuro']].forEach(function (x) { var b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.dataset.k = x[0]; b.textContent = x[1]; b.onclick = function () { cmd({ a: 'pad.style', k: x[0] }); }; $('pad-styles').appendChild(b); });
     KEYS.forEach(function (k) { var b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.dataset.k = k; b.textContent = k; b.onclick = function () { cmd({ a: 'pad.tone', tone: k }); }; $('pad-keys').appendChild(b); });
     $('pad-vol').addEventListener('input', function (e) { drag.pad = 1; slideSend('pv', { a: 'pad.vol', v: Number(e.target.value) }); });
     $('pad-vol').addEventListener('change', function (e) { slideEnd('pv', { a: 'pad.vol', v: Number(e.target.value) }, 'pad'); });
