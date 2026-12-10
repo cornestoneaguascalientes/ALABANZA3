@@ -361,7 +361,7 @@
     state() {
       const out = { t: 'm', v: 1 };
       try { if (root.Multitrack && root.Multitrack.remote) out.mt = root.Multitrack.remote.state(); } catch (e) { /* noop */ }
-      try { if (root.Pads) out.pad = { on: root.Pads.isPlaying() ? 1 : 0, tone: root.Pads.getCurrentTone(), vol: Math.round(root.Pads.getVolume() * 100) }; } catch (e) { /* noop */ }
+      try { if (root.Pads) out.pad = { on: root.Pads.isPlaying() ? 1 : 0, tone: root.Pads.getCurrentTone(), vol: Math.round(root.Pads.getVolume() * 100), st: root.Pads.getStyle ? root.Pads.getStyle() : '' }; } catch (e) { /* noop */ }
       try {
         if (root.Metronome) {
           const m = root.Metronome.getMeter();
@@ -395,6 +395,7 @@
         case 'pad.toggle': if (root.Pads) root.Pads.toggle(); return true;
         case 'pad.tone': if (root.Pads) root.Pads.changeTone(String(m.tone || '')); return true;
         case 'pad.vol': if (root.Pads) root.Pads.setVolume(num(m.v, 0, 100) / 100); return true;
+        case 'pad.style': if (root.Pads && root.Pads.setStyle) root.Pads.setStyle(String(m.k || '')); return true;
         case 'met.toggle': if (root.Metronome) root.Metronome.toggle(); return true;
         case 'met.bpm': if (root.Metronome) root.Metronome.setBPM(num(m.v, 40, 240)); return true;
         case 'met.tap': if (root.Metronome) root.Metronome.tapTempo(); return true;
