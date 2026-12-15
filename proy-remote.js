@@ -361,7 +361,7 @@
     state() {
       const out = { t: 'm', v: 1 };
       try { if (root.Multitrack && root.Multitrack.remote) out.mt = root.Multitrack.remote.state(); } catch (e) { /* noop */ }
-      try { if (root.Pads) out.pad = { on: root.Pads.isPlaying() ? 1 : 0, tone: root.Pads.getCurrentTone(), vol: Math.round(root.Pads.getVolume() * 100), st: root.Pads.getStyle ? root.Pads.getStyle() : '' }; } catch (e) { /* noop */ }
+      try { if (root.Pads) out.pad = { on: root.Pads.isPlaying() ? 1 : 0, tone: root.Pads.getCurrentTone(), vol: Math.round(root.Pads.getVolume() * 100), st: root.Pads.getStyle ? root.Pads.getStyle() : '', eq: (function () { var g = root.Pads.getSettings ? root.Pads.getSettings() : null; return g ? [g.low, g.mid, g.high, g.reverb] : null; })() }; } catch (e) { /* noop */ }
       try {
         if (root.Metronome) {
           const m = root.Metronome.getMeter();
@@ -395,6 +395,12 @@
         case 'pad.toggle': if (root.Pads) root.Pads.toggle(); return true;
         case 'pad.tone': if (root.Pads) root.Pads.changeTone(String(m.tone || '')); return true;
         case 'pad.vol': if (root.Pads) root.Pads.setVolume(num(m.v, 0, 100) / 100); return true;
+        case 'pad.eq': {
+          const band = String(m.band || '');
+          if (root.Pads && root.Pads.setEq && ['low', 'mid', 'high', 'reverb'].indexOf(band) !== -1) root.Pads.setEq(band, band === 'reverb' ? num(m.v, 0, 100) : num(m.v, -12, 12));
+          return true;
+        }
+        case 'pad.reset': if (root.Pads && root.Pads.resetEq) root.Pads.resetEq(); return true;
         case 'pad.style': if (root.Pads && root.Pads.setStyle) root.Pads.setStyle(String(m.k || '')); return true;
         case 'met.toggle': if (root.Metronome) root.Metronome.toggle(); return true;
         case 'met.bpm': if (root.Metronome) root.Metronome.setBPM(num(m.v, 40, 240)); return true;
@@ -600,7 +606,7 @@
       try {
         if (typeof m.a === 'string' && /^(mt|pad|met|sq|m)\./.test(m.a)) {
           Music.cmd(m);
-          if (/^(mt\.vol|pad\.vol|met\.vol|met\.bpm)$/.test(m.a)) musicQuietUntil = Date.now() + (isDirect() ? 0 : 2500); else pushMusic(true, m.a === 'm.sync');
+          if (/^(mt\.vol|pad\.vol|pad\.eq|met\.vol|met\.bpm)$/.test(m.a)) musicQuietUntil = Date.now() + (isDirect() ? 0 : 2500); else pushMusic(true, m.a === 'm.sync');
           return;
         }
         switch (m.a) {
