@@ -69,6 +69,8 @@
     .trans .btn { min-height: 62px; font-size: 24px; }
     .trans .btn.on { background: #fff; color: #000; border-color: #fff; }
     .seekrow { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+    #pad-styles.keys { grid-template-columns: repeat(3, 1fr); }
+    .eqv { min-width: 52px; text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); }
     .seekrow span { min-width: 86px; font-variant-numeric: tabular-nums; font-size: 14px; color: var(--muted); }
     input[type=range] { width: 100%; min-height: 34px; padding: 0; background: transparent; border: 0; accent-color: #fff; }
     .mline { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; margin-top: 12px; }
@@ -210,6 +212,11 @@
       <div class="two"><button class="btn" id="pad-toggle" type="button">▶ Pad</button><input type="range" id="pad-vol" min="0" max="100" value="50" aria-label="Volumen del pad"></div>
       <div class="keys" id="pad-keys"></div>
       <div class="keys" id="pad-styles" style="margin-top:6px"></div>
+      <div class="seekrow"><span>Graves</span><input type="range" id="pad-low" min="-12" max="12" step="1" value="0" aria-label="Graves del pad"><output id="pad-low-v" class="eqv">0 dB</output></div>
+      <div class="seekrow"><span>Medios</span><input type="range" id="pad-mid" min="-12" max="12" step="1" value="0" aria-label="Medios del pad"><output id="pad-mid-v" class="eqv">0 dB</output></div>
+      <div class="seekrow"><span>Agudos</span><input type="range" id="pad-high" min="-12" max="12" step="1" value="0" aria-label="Agudos del pad"><output id="pad-high-v" class="eqv">0 dB</output></div>
+      <div class="seekrow"><span>Ambiente</span><input type="range" id="pad-reverb" min="0" max="100" step="1" value="70" aria-label="Ambiente (reverb) del pad"><output id="pad-reverb-v" class="eqv">70%</output></div>
+      <button class="btn block" id="pad-eq-reset" type="button" style="margin-top:8px">Restablecer sonido del pad</button>
 
       <h4>Metrónomo</h4>
       <div class="bpmrow"><button class="btn" id="bpm-m5" type="button">−5</button><button class="btn" id="bpm-m1" type="button">−1</button><div class="bv" id="bpm-v">120</div><button class="btn" id="bpm-p1" type="button">+1</button><button class="btn" id="bpm-p5" type="button">+5</button></div>
@@ -520,6 +527,7 @@
     }, 250);
 
     // ============ Música (secuencia, pad, metrónomo) ============
+    var PAD_EQ = [['low'], ['mid'], ['high'], ['reverb']];
     var drag = {}, sendT = {}, sendAt = {}, seeking = false, mixSig = '', bpmLocal = null, bpmT = null, KEYS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
     var fmtT = function (s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
     // los deslizadores mandan como máximo un mensaje cada ~70 ms por el canal directo, o cada ~1 s por ntfy (el servicio de mensajes limita cuántos se pueden enviar)
@@ -592,6 +600,7 @@
         if (!drag.pad) $('pad-vol').value = s.pad.vol;
         [].forEach.call(document.querySelectorAll('#pad-keys .btn'), function (b) { b.classList.toggle('on', b.dataset.k === s.pad.tone); });
         [].forEach.call(document.querySelectorAll('#pad-styles .btn'), function (b) { b.classList.toggle('on', b.dataset.k === s.pad.st); });
+        if (s.pad.eq) PAD_EQ.forEach(function (x, i) { if (!drag['pe_' + x[0]]) { $('pad-' + x[0]).value = s.pad.eq[i]; $('pad-' + x[0] + '-v').textContent = x[0] === 'reverb' ? s.pad.eq[i] + '%' : (s.pad.eq[i] > 0 ? '+' : '') + s.pad.eq[i] + ' dB'; } });
       }
       if (s.met) {
         $('met-toggle').classList.toggle('on', !!s.met.on); $('met-toggle').textContent = s.met.on ? '■ Metrónomo' : '▶ Metrónomo';
@@ -625,6 +634,13 @@
     $('pad-toggle').onclick = function () { cmd({ a: 'pad.toggle' }); };
     [['eter', 'Etéreo'], ['calido', 'Cálido'], ['oscuro', 'Oscuro']].forEach(function (x) { var b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.dataset.k = x[0]; b.textContent = x[1]; b.onclick = function () { cmd({ a: 'pad.style', k: x[0] }); }; $('pad-styles').appendChild(b); });
     KEYS.forEach(function (k) { var b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.dataset.k = k; b.textContent = k; b.onclick = function () { cmd({ a: 'pad.tone', tone: k }); }; $('pad-keys').appendChild(b); });
+    PAD_EQ.forEach(function (x) {
+      var band = x[0], el = $('pad-' + band), out = $('pad-' + band + '-v');
+      function show() { var v = Number(el.value); out.textContent = band === 'reverb' ? v + '%' : (v > 0 ? '+' : '') + v + ' dB'; }
+      el.addEventListener('input', function () { drag['pe_' + band] = 1; show(); slideSend('pe_' + band, { a: 'pad.eq', band: band, v: Number(el.value) }); });
+      el.addEventListener('change', function () { show(); slideEnd('pe_' + band, { a: 'pad.eq', band: band, v: Number(el.value) }); });
+    });
+    $('pad-eq-reset').onclick = function () { PAD_EQ.forEach(function (x) { delete drag['pe_' + x[0]]; }); cmd({ a: 'pad.reset' }); };
     $('pad-vol').addEventListener('input', function (e) { drag.pad = 1; slideSend('pv', { a: 'pad.vol', v: Number(e.target.value) }); });
     $('pad-vol').addEventListener('change', function (e) { slideEnd('pv', { a: 'pad.vol', v: Number(e.target.value) }, 'pad'); });
     $('met-toggle').onclick = function () { cmd({ a: 'met.toggle' }); };
