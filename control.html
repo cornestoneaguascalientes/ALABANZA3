@@ -229,6 +229,7 @@
   </div>
   <div id="toast"></div>
 
+  <script src="peerjs.min.js"></script>
   <script src="proy-remote.js"></script>
   <script>
   (function () {
@@ -247,13 +248,14 @@
     if (!cfg || !/^[\w-]{10,64}$/.test(cfg.token || '')) { $('unpaired').style.display = 'block'; return; }
     $('app').hidden = false;
 
-    var T = R.topics(cfg.token);
+    var hostId = R.Link.hostId(cfg.token);
     var S = null, recvAt = 0, liveAt = 0, relayOk = false, tt = null;
     var MS = null, mRecv = 0, musicTab = false;
 
-    // ---- conexión directa (WebRTC). ntfy solo se usa para el saludo y como respaldo.
-    var peer = null, attempt = null, fails = 0, nextTryAt = 0;
-    var BACKOFF = [12000, 45000, 120000, 300000];                 // si no conecta, se reintenta cada vez más espaciado (cada intento gasta 2 mensajes de ntfy)
+    // ---- conexión directa (PeerJS / WebRTC): la computadora se registra con un ID derivado del código y el celular se conecta a él.
+    // (ntfy ya no se usa: desde el 17-dic-2026 rechaza los mensajes publicados desde páginas web)
+    var peer = null, attempt = null, fails = 0, nextTryAt = 0, lp = null;
+    var BACKOFF = [2000, 5000, 10000, 20000, 30000];             // si no conecta, se reintenta cada vez más espaciado
     function isDirect() { return !!(peer && peer.open); }
 
     function toast(msg, err) {
@@ -262,41 +264,14 @@
     }
     function buzz() { try { if (navigator.vibrate) navigator.vibrate(14); } catch (e) { /* noop */ } }
 
-    // Cola de envío (respaldo por ntfy): las órdenes salen en orden; si el servicio dice «demasiados mensajes» se reintentan solas (sin aviso rojo)
-    var Q = [], busy = false, waiting = false;
-    function setWaiting(on) { if (waiting !== on) { waiting = on; paintConn(); } }
-    function pump() {
-      if (busy || !Q.length) return;
-      busy = true;
-      var it = Q[0];
-      R.Relay.publish(cfg.server, T.cmd, it.obj).then(function () {
-        var i = Q.indexOf(it); if (i >= 0) Q.splice(i, 1);
-        busy = false; setWaiting(false); pump();
-      }).catch(function (e) {
-        it.tries = (it.tries || 0) + 1;
-        var limited = !!(e && e.status === 429), retry = !(e && e.status) || limited || (e && e.status >= 500);
-        if (retry && it.tries <= 7) {
-          setWaiting(true);
-          setTimeout(function () { busy = false; pump(); }, Math.max(8000 + 4000 * it.tries, ((e && e.retryAfter) || 0) * 1000));   // si ntfy limita, se espera más: insistir lo alarga
-          return;
-        }
-        var i = Q.indexOf(it); if (i >= 0) Q.splice(i, 1);
-        busy = false; setWaiting(false);
-        if (!it.silent) toast('No se pudo enviar. ¿Tienes internet?', true);
-        pump();
-      });
-    }
-    /** Si hay conexión directa, sale por ahí al instante (sin límites). Si no, por ntfy.
-     *  opt.silent: aviso de fondo (no se reintenta ni avisa). opt.key: si ya hay uno igual esperando (ntfy), se reemplaza por este (el más reciente gana) */
+    /** Manda por el canal directo. Sin conexión, las órdenes NO se guardan (evita que se ejecuten tarde por sorpresa): avisa y reintenta conectar.
+     *  opt.silent: aviso de fondo (se manda solo si hay conexión, sin avisar) */
     function send(obj, opt) {
       opt = opt || {};
       var msg = Object.assign({ t: 'c', n: Math.random().toString(36).slice(2) }, obj);
       if (isDirect() && peer.send(msg)) return Promise.resolve(true);
-      var it = { obj: msg, silent: !!opt.silent, key: opt.key || null, tries: 0 };
-      if (opt.silent && (busy || Q.length)) return Promise.resolve(false);
-      if (it.key) { var i = -1; Q.forEach(function (x, j) { if (x.key === it.key && x !== Q[0]) i = j; }); if (i >= 0) { Q[i] = it; return Promise.resolve(true); } }
-      Q.push(it); pump();
-      return Promise.resolve(true);
+      if (!opt.silent) { toast('Sin conexión con la computadora. Reconectando…', true); nextTryAt = 0; maybeDirect(); }
+      return Promise.resolve(false);
     }
     function cmd(obj) { buzz(); return send(obj); }
 
@@ -388,7 +363,6 @@
     // ---- recibir
     function onMsg(m, raw) {
       if (!m) return;
-      if (m.t === 'r') { onSignal(m, raw); return; }
       if (m.t === 'n') { toast(m.text, m.err); return; }
       if (m.t === 'media') { onMedia(m); return; }
       if (m.t === 'bv') { onBv(m); return; }
@@ -401,61 +375,66 @@
       paint();
       maybeDirect();
     }
-    R.Relay.subscribe(cfg.server, T.st, 'latest', onMsg, function (ok) { relayOk = ok; paintConn(); });
-    send({ a: 'hello', m: 0 }, { silent: true });
-    setInterval(function () { send({ a: 'ping', m: musicTab ? 1 : 0 }, { silent: true }); }, 60000);   // un aviso por minuto (por ntfy; si hay canal directo sale por ahí)
-    setInterval(function () { if (isDirect()) peer.send({ t: 'c', a: 'ping', m: musicTab ? 1 : 0 }); }, 4000);   // latido del canal directo: así se detecta pronto si se cae
+    maybeDirect();
+    setInterval(function () { if (isDirect()) peer.send({ t: 'c', a: 'ping', m: musicTab ? 1 : 0 }); }, 4000);   // latido del canal: así se detecta pronto si se cae
     setInterval(function () { paintConn(); maybeDirect(); }, 3000);
 
     // ============ Conexión directa ============
-    /** La computadora contestó la oferta (por ntfy) */
-    function onSignal(m, raw) {
-      if (m.k !== 'answer' || !attempt || attempt.answered || m.id !== attempt.id || typeof m.sdp !== 'string') return;
-      if (raw && raw.time && Date.now() / 1000 - raw.time > 60) return;
-      attempt.answered = true;
-      var p = attempt.peer;
-      R.Direct.acceptAnswer(p, m.sdp).catch(function () { p.close('respuesta inválida'); });
+    /** Se registra en el servidor de PeerJS (solo sirve para encontrar a la computadora) */
+    function ensureLP() {
+      if (lp) return Promise.resolve(lp);
+      return R.Link.lib().then(function (Peer) {
+        if (lp) return lp;
+        var me = new Peer({ debug: 0 });
+        lp = me; relayOk = false;
+        me.on('open', function () { if (lp !== me) return; relayOk = true; paintConn(); maybeDirect(); });
+        me.on('disconnected', function () { if (lp !== me) return; relayOk = false; paintConn(); try { me.reconnect(); } catch (e) { /* noop */ } });
+        me.on('close', function () { if (lp === me) { lp = null; relayOk = false; paintConn(); } });
+        me.on('error', function (err) {
+          if (lp !== me) return;
+          var t = err && err.type;
+          if (t === 'peer-unavailable') { if (attempt) attempt.peer.close('computadora no disponible'); return; }
+          if (t === 'webrtc') return;
+          if (me.destroyed || !me.open) { lp = null; relayOk = false; try { me.destroy(); } catch (e) { /* noop */ } paintConn(); }
+        });
+        return me;
+      });
     }
-    /** Intenta abrir el canal directo si hay computadora a la vista y no hay uno en curso (con pausas crecientes entre fallos) */
+    /** Intenta conectar con la computadora si no hay conexión ni intento en curso (con pausas crecientes entre fallos) */
     function maybeDirect() {
-      if (!R.Direct || !R.Direct.supported() || isDirect() || attempt || !relayOk) return;
-      if (Date.now() - liveAt > 180000 || Date.now() < nextTryAt) return;      // sin computadora a la vista o en pausa
+      if (!R.Link.supported() || isDirect() || attempt || Date.now() < nextTryAt) return;
+      if (!lp) { ensureLP().catch(function () { nextTryAt = Date.now() + 10000; paintConn(); }); return; }
+      if (!relayOk) return;
       startDirect();
     }
     function startDirect() {
-      var id = Math.random().toString(36).slice(2, 10);
-      var p = R.Direct.createPeer('phone', {
+      var conn;
+      try { conn = lp.connect(hostId, { serialization: 'raw', reliable: true }); }
+      catch (e) { fails++; nextTryAt = Date.now() + BACKOFF[Math.min(fails, BACKOFF.length) - 1]; return; }
+      var p = R.Link.wrap(conn, {
         onOpen: function () {
-          fails = 0; liveAt = Date.now();
-          Q.splice(0).forEach(function (it) { p.send(it.obj); });             // lo que estaba esperando en la cola sale ya por el canal
+          fails = 0; liveAt = Date.now(); attempt = null;
           p.send({ t: 'c', a: 'hello', m: musicTab ? 1 : 0 });
-          paintConn(); toast('⚡ Conexión directa');
+          paintConn(); toast('⚡ Conectado');
         },
         onMsg: function (m) { liveAt = Date.now(); onMsg(m, null); },
         onClose: function (why, wasOpen) {
           if (peer === p) peer = null;
           if (attempt && attempt.peer === p) attempt = null;
-          if (wasOpen) { fails = 0; nextTryAt = Date.now() + 3000; if (S) send({ a: 'hello', m: musicTab ? 1 : 0 }, { silent: true }); }   // se cayó: se sigue por ntfy y se reintenta pronto
+          if (wasOpen) { fails = 0; nextTryAt = Date.now() + 1500; }                 // se cayó: se reintenta pronto
           else { fails++; nextTryAt = Date.now() + BACKOFF[Math.min(fails, BACKOFF.length) - 1]; }
           paintConn();
         }
       });
-      attempt = { id: id, peer: p, answered: false }; peer = p;
-      R.Direct.makeOffer(p).then(function (sdp) {
-        if (!attempt || attempt.peer !== p) return;
-        var base = { t: 'r', k: 'offer', id: id }, fit = R.Direct.fit(sdp, base);
-        if (!fit) throw new Error('sdp grande');
-        return R.Relay.publish(cfg.server, T.cmd, Object.assign({ sdp: fit }, base));
-      }).catch(function () { p.close('no se pudo mandar la oferta'); });
+      attempt = { peer: p }; peer = p;
       paintConn();
     }
 
     function paintConn() {
-      var live = Date.now() - liveAt < 150000, dot = $('dot'), c = $('conn');
-      if (isDirect()) { dot.className = 'dot ok'; c.textContent = 'Conectado directo ⚡'; }
-      else if (!relayOk) { dot.className = 'dot bad'; c.textContent = 'Sin internet o sin servicio de mensajes'; }
-      else if (waiting) { dot.className = 'dot warn'; c.textContent = 'Servicio ocupado, reintentando…'; }
-      else if (live) { dot.className = 'dot ok'; c.textContent = 'Conectado (respaldo)' + (attempt ? ' · probando directo…' : ''); }
+      var dot = $('dot'), c = $('conn');
+      if (isDirect()) { dot.className = 'dot ok'; c.textContent = 'Conectado ⚡'; }
+      else if (!relayOk) { dot.className = 'dot bad'; c.textContent = 'Sin internet o sin servicio de conexión'; }
+      else if (attempt) { dot.className = 'dot warn'; c.textContent = 'Conectando con la computadora…'; }
       else { dot.className = 'dot warn'; c.textContent = 'Esperando a la computadora…'; }
       $('outs').textContent = S && S.ok ? '🖥 ' + S.ok : '';
     }
@@ -705,11 +684,10 @@
     });
     $('redirect').onclick = function (e) {
       e.preventDefault();
-      if (!R.Direct || !R.Direct.supported()) { toast('Este navegador no permite conexión directa', true); return; }
-      if (isDirect()) { toast('Ya estás conectado directo ⚡'); return; }
+      if (!R.Link.supported()) { toast('Este navegador no permite conexión directa', true); return; }
+      if (isDirect()) { toast('Ya estás conectado ⚡'); return; }
       if (attempt) { toast('Ya se está intentando…'); return; }
-      if (!relayOk) { toast('Sin internet o sin servicio de mensajes', true); return; }
-      fails = 0; nextTryAt = 0; startDirect(); toast('Probando conexión directa…');
+      fails = 0; nextTryAt = 0; maybeDirect(); toast('Reconectando…');
     };
     $('unpair').onclick = function (e) { e.preventDefault(); if (confirm('¿Desemparejar este celular?')) { try { localStorage.removeItem(KEY); } catch (x) { /* noop */ } location.reload(); } };
 
@@ -719,7 +697,8 @@
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {
         wake();
-        if (!isDirect()) { nextTryAt = 0; fails = Math.min(fails, 1); }          // al volver a la app se reintenta el canal directo sin esperar
+        if (lp && lp.disconnected) { try { lp.reconnect(); } catch (x) { /* noop */ } }
+        if (!isDirect()) { nextTryAt = 0; fails = Math.min(fails, 1); maybeDirect(); }          // al volver a la app se reintenta sin esperar
         send({ a: 'hello', m: musicTab ? 1 : 0 }, { silent: true });
       }
     });
