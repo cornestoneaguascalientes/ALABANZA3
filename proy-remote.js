@@ -1,21 +1,18 @@
 /**
  * PROY-REMOTE.JS - Control remoto de la proyección desde el celular
  *
- * Cómo funciona:
- *  - La computadora (consola del operador) y el celular (control.html) se mandan mensajes por un servicio público
- *    de mensajería (ntfy.sh por defecto; se puede cambiar por uno propio en «Avanzado»).
- *  - El emparejamiento es un código secreto al azar (128 bits) que viaja en el QR. Los "buzones" se llaman como el código,
- *    así que solo quien tenga el QR/enlace puede controlar. «Nuevo código» invalida el anterior.
+ * Cómo funciona (versión PeerJS):
+ *  - Desde el 17-dic-2026 ntfy.sh rechaza (403) los mensajes publicados desde páginas web de otro dominio,
+ *    así que ya no se usa para emparejar. Ahora el emparejamiento lo hace PeerJS (servidor público de señalización,
+ *    solo sirve para que los dos dispositivos se encuentren) y los mensajes viajan DIRECTO por WebRTC.
+ *  - La computadora se registra con un ID derivado del código secreto (128 bits) que viaja en el QR; el celular se conecta a ese ID.
+ *    Solo quien tenga el QR/enlace puede controlar. «Nuevo código» invalida el anterior.
  *  - El celular manda órdenes (siguiente, anterior, negro, versículo…); la computadora responde con lo que se proyecta.
  *  - El QR se dibuja aquí mismo (sin servicios externos), para que el código secreto nunca salga de la computadora.
+ *  - PeerJS incluye servidores TURN públicos: si la red no deja conectar directo (WiFi con aislamiento), el tráfico se retransmite.
  *
- * NUEVO · Conexión directa (WebRTC):
- *  - Al emparejar, el celular le manda una "oferta" a la computadora por ntfy y ella contesta por ntfy (2 mensajes en total).
- *    Con eso se abre un canal directo celular ↔ computadora. Desde ese momento todo viaja por ahí: sin límites de mensajes y casi instantáneo.
- *  - ntfy queda como RESPALDO: si la red no deja conectar directo (WiFi con aislamiento, etc.) o el canal se cae, todo sigue
- *    funcionando como antes por ntfy, y se vuelve a intentar el canal directo en segundo plano.
- *
- * Lo usan: la consola (host + ventana del QR) y control.html (Relay + Direct).
+ * Requiere peerjs.min.js en la misma carpeta (la consola lo carga sola; control.html lo trae con <script>).
+ * Lo usan: la consola (host + ventana del QR) y control.html (Link).
  */
 (function (root) {
   'use strict';
@@ -172,6 +169,63 @@
     function acceptAnswer(peer, sdp) { return peer.pc.setRemoteDescription({ type: 'answer', sdp }); }
 
     return { ICE, supported, createPeer, makeOffer, acceptOffer, acceptAnswer, fit, slim };
+  })();
+
+  // ============================================================
+  // Link: conexión celular <-> computadora con PeerJS (WebRTC DataChannel).
+  // ============================================================
+  const Link = (function () {
+    const supported = () => typeof RTCPeerConnection !== 'undefined';
+    // PeerJS solo admite letras, números y guiones sueltos: se quitan "-" y "_" del código para armar el ID
+    const hostId = (token) => 'alab-' + String(token || '').replace(/[^A-Za-z0-9]/g, '') + '-h';
+    let loading = null;
+    function lib() {
+      if (root.Peer) return Promise.resolve(root.Peer);
+      if (typeof document === 'undefined') return Promise.reject(new Error('Sin PeerJS'));
+      if (!loading) {
+        loading = new Promise((res, rej) => {
+          const sc = document.createElement('script');
+          sc.src = 'peerjs.min.js';
+          sc.onload = () => (root.Peer ? res(root.Peer) : rej(new Error('PeerJS no cargó')));
+          sc.onerror = () => { loading = null; rej(new Error('No se encontró peerjs.min.js (súbelo junto a los demás archivos)')); };
+          document.head.appendChild(sc);
+        });
+      }
+      return loading;
+    }
+    /** Envuelve una DataConnection de PeerJS (serialization:'raw', mensajes en texto JSON) */
+    function wrap(conn, cb) {
+      let opened = false, closed = false, lastRx = Date.now(), watch = null, boot = null;
+      const peer = {
+        conn,
+        get open() { return !closed && opened && !!conn.open; },
+        send(obj) { if (!peer.open) return false; try { conn.send(JSON.stringify(obj)); return true; } catch (e) { return false; } },
+        close(why) {
+          if (closed) return;
+          closed = true; clearInterval(watch); clearTimeout(boot);
+          try { conn.close(); } catch (e) { /* noop */ }
+          if (cb.onClose) cb.onClose(why || '', opened);
+        }
+      };
+      function onOpen() {
+        if (opened || closed) return;
+        opened = true; lastRx = Date.now(); clearTimeout(boot);
+        watch = setInterval(() => { if (Date.now() - lastRx > 15000) peer.close('sin señal'); }, 3000);   // el celular manda un latido cada 4 s
+        if (cb.onOpen) cb.onOpen(peer);
+      }
+      conn.on('open', onOpen);
+      conn.on('data', (d) => {
+        lastRx = Date.now();
+        let m; try { m = typeof d === 'string' ? JSON.parse(d) : d; } catch (e) { return; }
+        if (cb.onMsg) cb.onMsg(m, peer);
+      });
+      conn.on('close', () => peer.close('canal cerrado'));
+      conn.on('error', () => peer.close('error del canal'));
+      boot = setTimeout(() => { if (!opened) peer.close('no conectó a tiempo'); }, 25000);
+      if (conn.open) setTimeout(onOpen, 0);
+      return peer;
+    }
+    return { supported, hostId, lib, wrap };
   })();
 
   // ============================================================
@@ -431,34 +485,20 @@
   // ============================================================
   function createHost(api) {
     const C = api.C;
-    let cfg = loadCfg(), sub = null, offChange = null, hb = null, trail = null, lastPush = 0, phoneAt = 0, relayOk = false, peer = null, limitUntil = 0, limitStep = 0;
-    let musicWantAt = 0, musicKey = '', musicTrail = null, musicLast = 0, musicTimer = null, musicQuietUntil = 0, sKey = '', retryT = null, offSeq = null;
+    let cfg = loadCfg(), offChange = null, trail = null, lastPush = 0, phoneAt = 0, peer = null;
+    let musicWantAt = 0, musicKey = '', musicTrail = null, musicLast = 0, musicTimer = null, musicQuietUntil = 0, sKey = '', offSeq = null;
+    let lp = null, linkRetry = null, linkFails = 0, signalOk = false;
     const seen = new Set(), listeners = new Set();
-    const T = () => topics(cfg.token);
 
     const isDirect = () => !!(peer && peer.open);
-    // El cupo de ntfy es POR RED (lo comparten la computadora y el celular): si no hay un celular a la vista, no se publica nada,
-    // para no gastarlo y que el celular pueda emparejarse y abrir el canal directo cuando llegue.
-    const phoneRecent = () => isDirect() || Date.now() - phoneAt < 180000;
-    const limited = () => !isDirect() && Date.now() < limitUntil;
-    const status = () => ({ enabled: cfg.enabled, relay: relayOk, direct: isDirect(), limited: limited(), phone: isDirect() || Date.now() - phoneAt < 150000, server: cfg.server });
+    const phoneRecent = () => isDirect();
+    const limited = () => false;
+    const status = () => ({ enabled: cfg.enabled, relay: signalOk, direct: isDirect(), limited: false, phone: isDirect(), server: '' });
     const emitStatus = () => listeners.forEach((fn) => { try { fn(status()); } catch (e) { /* noop */ } });
     const closePeer = (why) => { const p = peer; peer = null; if (p) p.close(why); };
     const send = (obj) => {
-      if (isDirect() && peer.send(obj)) return Promise.resolve();          // canal directo: sin límites
-      if (!phoneRecent()) return Promise.resolve();                        // nadie escucha: no se gasta el cupo de ntfy
-      if (Date.now() < limitUntil) return Promise.resolve();               // ntfy nos está limitando: no se insiste (insistir alarga el bloqueo); al terminar la espera se manda el estado más reciente
-      return Relay.publish(cfg.server, T().st, obj).then(() => { limitStep = 0; }).catch((e) => {
-        if (e && e.status === 429) {
-          limitStep = Math.min(limitStep ? limitStep * 2 : 20000, 300000);   // espera creciente: 20 s, 40 s, 80 s … hasta 5 min
-          limitUntil = Date.now() + Math.max(limitStep, (e.retryAfter || 0) * 1000);
-          clearTimeout(retryT);
-          retryT = setTimeout(() => { sKey = ''; musicKey = ''; if (phoneRecent()) { push(true, true); pushMusic(true, true); } emitStatus(); }, limitUntil - Date.now() + 500);
-          emitStatus();
-          return;
-        }
-        relayOk = false; emitStatus();
-      });
+      if (isDirect()) peer.send(obj);
+      return Promise.resolve();
     };
 
     const plain = (s) => {
@@ -601,7 +641,7 @@
       const id = raw && raw.id;
       if (id) { if (seen.has(id)) return; seen.add(id); if (seen.size > 300) seen.delete(seen.values().next().value); }
       if (raw && raw.time && Date.now() / 1000 - raw.time > 30) return;     // orden vieja (p. ej. al reconectar)
-      phoneAt = Date.now(); if (raw) relayOk = true; emitStatus();
+      phoneAt = Date.now(); emitStatus();
       if (m.m) musicWantAt = Date.now();                       // el celular está viendo la pestaña Música
       try {
         if (typeof m.a === 'string' && /^(mt|pad|met|sq|m)\./.test(m.a)) {
@@ -644,65 +684,76 @@
       } catch (e) { note('Error en la computadora: ' + (e && e.message), true); }
     }
 
-    /** El celular manda una oferta de conexión directa (por ntfy). Se contesta por ntfy y se abre el canal. */
-    function onSignal(m, raw) {
-      if (!cfg.enabled || cfg.direct === false || !Direct.supported() || m.k !== 'offer' || typeof m.sdp !== 'string') return;
-      const rid = raw && raw.id;
-      if (rid) { if (seen.has(rid)) return; seen.add(rid); }
-      if (raw && raw.time && Date.now() / 1000 - raw.time > 40) return;
-      phoneAt = Date.now(); relayOk = true;
-      const oid = String(m.id || '').slice(0, 24);
-      closePeer('nueva oferta');                                  // una sola conexión directa a la vez: la última oferta gana
-      const p = Direct.createPeer('host', {
-        onOpen() { sKey = ''; musicKey = ''; emitStatus(); push(true, true); pushMusic(true, true); },
+    /** Llega una conexión del celular (PeerJS). Una sola a la vez: la última gana. */
+    function onLink(conn) {
+      closePeer('nueva conexión');
+      const p = Link.wrap(conn, {
+        onOpen() { phoneAt = Date.now(); sKey = ''; musicKey = ''; emitStatus(); push(true, true); pushMusic(true, true); },
         onMsg(msg) { if (msg && msg.a === 'ping') p.send({ t: 'p' }); onCmd(msg, null); },
-        onClose() {
-          if (peer !== p) return;                                 // la cerramos nosotros a propósito
-          peer = null; sKey = ''; musicKey = ''; emitStatus();    // se cayó: se sigue por ntfy
-          if (cfg.enabled && Date.now() - phoneAt < 150000) { push(true, true); pushMusic(true, true); }
-        }
+        onClose() { if (peer !== p) return; peer = null; sKey = ''; musicKey = ''; emitStatus(); }
       });
       peer = p;
-      Direct.acceptOffer(p, m.sdp).then((sdp) => {
-        if (peer !== p) return;
-        const base = { t: 'r', k: 'answer', id: oid }, fit = Direct.fit(sdp, base);
-        if (!fit) throw new Error('SDP demasiado grande');
-        return Relay.publish(cfg.server, T().st, Object.assign({ sdp: fit }, base));
-      }).catch(() => { p.close('error al contestar'); });
+    }
+
+    /** Se registra en el servidor de PeerJS con el ID del código y espera al celular (con reintentos espaciados) */
+    function startLink() {
+      clearTimeout(linkRetry);
+      if (!cfg.enabled || lp) return;
+      Link.lib().then((Peer) => {
+        if (!cfg.enabled || lp) return;
+        const me = new Peer(Link.hostId(cfg.token), { debug: 0 });
+        lp = me;
+        const retry = () => {
+          if (lp !== me) return;
+          lp = null; signalOk = false;
+          try { me.destroy(); } catch (e) { /* noop */ }
+          emitStatus();
+          if (cfg.enabled) { linkFails++; linkRetry = setTimeout(startLink, Math.min(60000, 3000 * Math.pow(2, linkFails - 1))); }
+        };
+        me.on('open', () => { if (lp !== me) return; signalOk = true; linkFails = 0; emitStatus(); });
+        me.on('connection', (conn) => { if (lp === me) onLink(conn); else { try { conn.close(); } catch (e) { /* noop */ } } });
+        me.on('disconnected', () => { if (lp !== me) return; signalOk = false; emitStatus(); try { me.reconnect(); } catch (e) { /* noop */ } });
+        me.on('close', retry);
+        me.on('error', (err) => {
+          if (lp !== me) return;
+          const t = err && err.type;
+          if (t === 'peer-unavailable' || t === 'webrtc') return;
+          if (me.destroyed || !me.open) retry();     // ID ocupado (reinicio rápido), sin red, servidor caído…
+        });
+      }).catch(() => { linkFails++; linkRetry = setTimeout(startLink, 10000); signalOk = false; emitStatus(); });
     }
 
     function start() {
       stop();
       if (!cfg.enabled) { emitStatus(); return; }
-      sub = Relay.subscribe(cfg.server, T().cmd, '', (m, raw) => (m && m.t === 'r' ? onSignal(m, raw) : onCmd(m, raw)), (ok) => { relayOk = ok; emitStatus(); });
+      linkFails = 0;
+      startLink();
       offChange = C.onChange(() => push());
       const SS = root.Proy && root.Proy.SeqSync && root.Proy.SeqSync.instance;       // las letras que siguen a la secuencia también avisan al celular
       if (SS) offSeq = SS.onChange(() => pushMusic(false));
-      hb = setInterval(() => {                                      // latido por ntfy cada minuto, solo si hay un celular y NO hay canal directo
-        if (!isDirect() && Date.now() - phoneAt < 300000) { push(true, true); pushMusic(true, true); }
-        emitStatus();
-      }, 60000);
       musicTimer = setInterval(() => pushMusic(false), 1000);       // detecta cambios de música hechos en la computadora
       emitStatus();
     }
     function stop() {
-      if (sub) { sub.close(); sub = null; }
+      clearTimeout(linkRetry);
       if (offChange) { offChange(); offChange = null; }
       if (offSeq) { offSeq(); offSeq = null; }
       closePeer('detenido');
-      clearInterval(hb); clearInterval(musicTimer); clearTimeout(trail); clearTimeout(musicTrail); clearTimeout(retryT); relayOk = false;
+      if (lp) { const x = lp; lp = null; try { x.destroy(); } catch (e) { /* noop */ } }
+      signalOk = false;
+      clearInterval(musicTimer); clearTimeout(trail); clearTimeout(musicTrail);
     }
 
     const host = {
       cfg: () => cfg, status, push, note, start, stop,
       onStatus(fn) { listeners.add(fn); return () => listeners.delete(fn); },
       setEnabled(on) { cfg.enabled = !!on; saveCfg(cfg); if (cfg.enabled) start(); else { stop(); emitStatus(); } },
-      setDirect(on) { cfg.direct = !!on; saveCfg(cfg); if (!cfg.direct) closePeer('desactivado'); emitStatus(); },
+      setDirect() { /* ya no aplica: siempre es conexión directa */ },
       rotate() { cfg.token = newToken(); saveCfg(cfg); phoneAt = 0; if (cfg.enabled) start(); emitStatus(); },
-      setServer(s) { cfg.server = Relay.base(s || DEFAULT_SERVER); saveCfg(cfg); if (cfg.enabled) start(); emitStatus(); },
+      setServer() { /* ya no aplica */ },
       url() {
         const u = new URL('control.html', root.location.href);
-        u.hash = 't=' + cfg.token + (cfg.server !== DEFAULT_SERVER ? '&s=' + encodeURIComponent(cfg.server) : '');
+        u.hash = 't=' + cfg.token;
         return u.href;
       }
     };
@@ -719,16 +770,14 @@
     dlg.className = 'pj-dlg';
     dlg.innerHTML =
       '<h3 style="margin:0 0 8px">📱 Control remoto desde el celular</h3>' +
-      '<p class="pj-help" style="margin-top:0">Abre la cámara del celular, apunta a este código y toca el enlace. Los dos (computadora y celular) necesitan internet para emparejarse. Después, si la red lo permite, se conectan directo (más rápido y sin límites); si no, siguen por el servicio de mensajes.</p>' +
+      '<p class="pj-help" style="margin-top:0">Abre la cámara del celular, apunta a este código y toca el enlace. Los dos (computadora y celular) necesitan internet para emparejarse. Después se conectan directo, sin límites de mensajes.</p>' +
       '<div style="display:flex;justify-content:center;margin:10px 0"><canvas id="rm-qr" style="width:240px;height:240px;border-radius:8px;image-rendering:pixelated;max-width:100%"></canvas></div>' +
       '<div class="pj-row"><input class="pj-in" id="rm-url" readonly><button class="pj-btn sm" id="rm-copy" type="button">Copiar enlace</button></div>' +
       '<p class="pj-help" id="rm-status" style="font-weight:600"></p>' +
       '<label class="pj-chk"><input type="checkbox" id="rm-on"> Control remoto activado</label>' +
       '<p class="pj-help">⚠️ Quien tenga este código puede controlar tu proyección. No lo compartas. Si se filtra, toca «Nuevo código» y el anterior deja de funcionar.</p>' +
       '<details class="pj-add"><summary>Avanzado</summary>' +
-      '<label class="pj-chk"><input type="checkbox" id="rm-direct"> Conexión directa (WebRTC): más rápida y sin límites</label>' +
-      '<label class="pj-fld">Servidor de mensajes (ntfy)<input class="pj-in" id="rm-server" placeholder="https://ntfy.sh"></label>' +
-      '<div class="pj-row"><button class="pj-btn sm" id="rm-save" type="button">Guardar servidor</button><button class="pj-btn sm danger" id="rm-new" type="button">Nuevo código</button></div></details>' +
+      '<div class="pj-row"><button class="pj-btn sm danger" id="rm-new" type="button">Nuevo código</button></div></details>' +
       '<div class="pj-row" style="justify-content:flex-end"><button class="pj-btn primary" id="rm-close" type="button">Cerrar</button></div>';
     document.body.appendChild(dlg);
     const $ = (id) => dlg.querySelector('#' + id);
@@ -739,24 +788,18 @@
       $('rm-url').value = url;
       try { QR.draw($('rm-qr'), url, 6); } catch (e) { $('rm-qr').getContext('2d').clearRect(0, 0, 10, 10); $('rm-status').textContent = 'No se pudo dibujar el QR: usa el enlace.'; }
       $('rm-on').checked = host.cfg().enabled;
-      $('rm-direct').checked = host.cfg().direct !== false;
-      $('rm-server').value = host.cfg().server;
       paintStatus(host.status());
     }
     function paintStatus(s) {
       const el = $('rm-status');
       if (!s.enabled) { el.textContent = '⏸ Desactivado'; el.style.color = ''; return; }
-      if (s.direct) { el.textContent = '🟢 Celular conectado · directo ⚡ (sin límites)'; el.style.color = '#3fb950'; return; }
-      if (s.limited) { el.textContent = '⏳ ntfy está limitando los mensajes de esta red (los comparten la computadora y el celular). Se libera solo; con la conexión directa ⚡ no pasa. Esperando…'; el.style.color = '#ffb224'; return; }
-      if (!s.relay) { el.textContent = '🔴 Sin conexión con el servicio de mensajes (revisa el internet de la computadora)'; el.style.color = '#ff6b6b'; return; }
-      el.textContent = s.phone ? '🟢 Celular conectado · por el servicio de mensajes (respaldo)' : '🟡 Listo. Esperando que el celular escanee el código…';
-      el.style.color = s.phone ? '#3fb950' : '';
+      if (s.direct) { el.textContent = '🟢 Celular conectado · directo ⚡'; el.style.color = '#3fb950'; return; }
+      if (!s.relay) { el.textContent = '🔴 Sin conexión con el servicio de emparejamiento (revisa el internet de la computadora; se reintenta solo)'; el.style.color = '#ff6b6b'; return; }
+      el.textContent = '🟡 Listo. Esperando que el celular escanee el código…'; el.style.color = '';
     }
     off = host.onStatus((s) => { if (dlg.open) paintStatus(s); });
     $('rm-copy').onclick = () => { $('rm-url').select(); try { navigator.clipboard.writeText($('rm-url').value); $('rm-copy').textContent = '¡Copiado!'; setTimeout(() => { $('rm-copy').textContent = 'Copiar enlace'; }, 1500); } catch (e) { document.execCommand('copy'); } };
     $('rm-on').onchange = (e) => { host.setEnabled(e.target.checked); paint(); };
-    $('rm-direct').onchange = (e) => { host.setDirect(e.target.checked); paint(); };
-    $('rm-save').onclick = () => { host.setServer($('rm-server').value.trim()); paint(); };
     $('rm-new').onclick = () => { if (confirm('Se crea un código nuevo y el celular conectado tendrá que escanear otra vez. ¿Continuar?')) { host.rotate(); paint(); } };
     $('rm-close').onclick = () => dlg.close();
     dlg.addEventListener('close', () => { if (off) off(); dlg.remove(); });
@@ -764,6 +807,6 @@
     dlg.showModal();
   }
 
-  Proy.Remote = { Relay, Direct, QR, Music, createHost, openDialog, loadCfg, saveCfg, topics, newToken, DEFAULT_SERVER, clip };
+  Proy.Remote = { Relay, Direct, Link, QR, Music, createHost, openDialog, loadCfg, saveCfg, topics, newToken, DEFAULT_SERVER, clip };
   if (typeof module !== 'undefined' && module.exports) module.exports = Proy.Remote;
 })(typeof window !== 'undefined' ? window : globalThis);
