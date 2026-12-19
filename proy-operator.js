@@ -920,6 +920,7 @@
   let bibleSyncing = false;
   async function syncServerBibles(manual) {
     if (bibleSyncing) return;
+    if (!manual) return;      // sin búsqueda automática: no hay biblias.json en el servidor (evita el error 404 al abrir). El botón «Buscar Biblias del servidor» sigue funcionando.
     bibleSyncing = true;
     try {
       let list = null;
