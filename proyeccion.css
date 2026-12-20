@@ -18,7 +18,7 @@
 
 /* Capa de texto: dos capas que se funden entre diapositivas. El tamaño de letra lo calcula JS para que quepa. */
 .pr-txt {
-  position: absolute; inset: 7% 8%; display: flex; align-items: center; justify-content: center;
+  position: absolute; inset: 7% 8%; display: flex; align-items: var(--pr-valign, center); justify-content: center;
   opacity: 0; transition: opacity .3s ease;
   font-weight: var(--pr-weight, 700); color: var(--pr-color, #fff); text-align: var(--pr-align, center);
   text-shadow: var(--pr-shadow, none); text-transform: var(--pr-upper, none); line-height: 1.22;
