@@ -613,7 +613,7 @@
         rev: ++C.rev, showN: C.showN, ts: Date.now(), slide, next: nextSlide, itemTitle: it ? it.title : '',
         position: C.cursor ? { item: C.cursor.item + 1, items: items.length, slide: C.cursor.slide + 1, slides: slidesOf(it).length } : null,
         flags: Object.assign({}, C.flags), countdown: C.countdown, stageMsg: C.stageMsg, stage: C.stage || null, vsync: C.vsync || null,
-        settings: { text: C.settings.text, bg: songBg(it), bibleLayout: C.settings.bibleLayout, lower: C.settings.lower, logoMediaId: C.settings.logoMediaId, cdFinal: !!C.settings.cdFinal, cdStyle: C.settings.cdStyle || 'clasico', bgTypo: C.settings.bgTypo !== false, fxPhrase: C.settings.fxPhrase || '', cdFinalStyle: C.settings.cdFinalStyle || 'anillo', cdSound: !!C.settings.cdSound, cdVolume: C.settings.cdVolume, cdPad: padKey() }
+        settings: { text: C.settings.text, bg: songBg(it, C.cursor ? C.cursor.slide : null), bibleLayout: C.settings.bibleLayout, lower: C.settings.lower, logoMediaId: C.settings.logoMediaId, cdFinal: !!C.settings.cdFinal, cdStyle: C.settings.cdStyle || 'clasico', bgTypo: C.settings.bgTypo !== false, fxPhrase: C.settings.fxPhrase || '', cdFinalStyle: C.settings.cdFinalStyle || 'anillo', cdSound: !!C.settings.cdSound, cdVolume: C.settings.cdVolume, cdPad: padKey() }
       };
     }
 
@@ -626,10 +626,48 @@
       publish();
     }
 
-    /** Fondo propio de la canción que se proyecta (C.songBgs['lib-12'] = { mediaId } ó { preset }), mezclado con el fondo general */
-    function songBg(it) {
+    /** Fondo de la canción que se proyecta: el general, o el propio de la canción (C.songBgs['lib-12'] = { mediaId } ó { preset }),
+     *  y por encima el de la diapositiva (ver «Fondo por diapositiva»). idx = número de diapositiva (desde 0). */
+    function songBg(it, idx) {
       const ov = it && it.meta && C.songBgs && C.songBgs[it.meta.songId];
-      return ov ? Object.assign({}, C.settings.bg, { mediaId: null, preset: null }, ov) : C.settings.bg;
+      const base = ov ? Object.assign({}, C.settings.bg, { mediaId: null, preset: null }, ov) : C.settings.bg;
+      const sb = it && it.type === 'song' && it.meta ? slideBgAt(it.meta.songId, idx) : null;
+      return sb && sb.m ? Object.assign({}, base, { mediaId: sb.m, preset: null }) : base;
+    }
+
+    // ---------- Fondo por diapositiva ----------
+    // C.slideBgs[idCanción][númeroDeDiapositiva] = { m: idMedia, mn: nombre }   («m» vacío = volver al fondo normal desde ahí)
+    // La imagen cambia en la diapositiva marcada y sigue igual en las siguientes hasta la próxima marca.
+    // Se guarda en este equipo (igual que las imágenes de la pestaña Media).
+    const SB_KEY = 'alabanza.slidebgs.v1';
+    function loadSB() { try { const j = JSON.parse(localStorage.getItem(SB_KEY)); return j && typeof j === 'object' ? j : {}; } catch (e) { return {}; } }
+    function saveSB() { try { localStorage.setItem(SB_KEY, JSON.stringify(C.slideBgs)); } catch (e) { /* noop */ } }
+    /** Marca que rige en la diapositiva idx (la propia o la última anterior), o null si no hay */
+    function slideBgAt(songId, idx) {
+      const m = C.slideBgs && C.slideBgs[String(songId)];
+      if (!m || idx == null) return null;
+      for (let i = idx; i >= 0; i--) if (m[i]) return m[i];
+      return null;
+    }
+    /** media: id del archivo · '' = volver al fondo normal desde esta diapositiva · null = quitar la marca (sigue con la anterior) */
+    function setSlideBg(songId, idx, media, name) {
+      songId = String(songId);
+      const all = C.slideBgs, m = all[songId] || (all[songId] = {});
+      if (media === null) delete m[idx]; else m[idx] = { m: String(media), mn: String(name || '').slice(0, 80) };
+      if (!Object.keys(m).length) delete all[songId];
+      saveSB();
+      if (C.cursor) publish();
+      emit();
+    }
+    /** Al borrar una imagen de Media: se quitan las marcas que la usaban */
+    function dropSlideBgMedia(mediaId) {
+      let n = 0;
+      Object.keys(C.slideBgs).forEach((sid) => {
+        const m = C.slideBgs[sid];
+        Object.keys(m).forEach((k) => { if (m[k].m === mediaId) { delete m[k]; n++; } });
+        if (!Object.keys(m).length) delete C.slideBgs[sid];
+      });
+      if (n) { saveSB(); if (C.cursor) publish(); emit(); }
     }
     /** Video que va al ritmo de la secuencia: { m: idMedia, pos: segundo del video, playing, ts: Date.now() al medirlo, fit } */
     function setVideoSync(v) { C.vsync = v || null; publish(); }
@@ -900,7 +938,8 @@
       list, current: () => at(C.cursor, list()), nextOf, prevOf, slidesOf,
       padKey, go, goQuick, next, prev, jumpItem, projectQuick, closeQuick, toggleFlag, startCountdown, stopCountdown,
       editSlide, resliceSongs, addItem, removeItem, moveItem, openService, newService, services, setSetting, setStageMsg,
-      connected, save: scheduleSave, changed, setStage, setVideoSync, clearStale, ymd
+      connected, save: scheduleSave, changed, setStage, setVideoSync, clearStale, ymd,
+      slideBgs: loadSB(), slideBgAt, setSlideBg, dropSlideBgMedia
     });
     const cdTimer = setInterval(checkCountdown, 250);
     if (cdTimer && cdTimer.unref) cdTimer.unref();
