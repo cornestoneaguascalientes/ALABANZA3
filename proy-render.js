@@ -475,6 +475,7 @@
       host.style.setProperty('--pr-weight', x.font === 'bebas' ? 400 : (x.weight || 700));   // Bebas Neue solo existe en un grosor
       host.style.setProperty('--pr-color', x.color || '#fff');
       host.style.setProperty('--pr-align', x.align || 'center');
+      host.style.setProperty('--pr-valign', x.valign === 'top' ? 'flex-start' : x.valign === 'bottom' ? 'flex-end' : 'center');   // posición vertical: arriba / centro / abajo (subtítulos)
       host.style.setProperty('--pr-upper', x.uppercase ? 'uppercase' : 'none');
       host.style.setProperty('--pr-shadow', x.shadow === false ? 'none' : '0 0.04em 0.14em rgba(0,0,0,.85), 0 0 0.35em rgba(0,0,0,.55)');
     }
