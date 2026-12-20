@@ -143,6 +143,7 @@
           <option value="montserrat">Montserrat (moderna, estilo Elevation)</option><option value="poppins">Poppins (redonda y limpia)</option><option value="raleway">Raleway (elegante)</option><option value="bebas">Bebas Neue (mayúsculas condensada)</option><option value="oswald">Oswald (condensada, fuerte)</option></select></label>
           <label class="pj-fld">Grosor<select class="pj-in" data-set="text.weight"><option value="400">Normal</option><option value="600">Seminegrita</option><option value="700">Negrita</option><option value="800">Extra</option></select></label>
           <label class="pj-fld">Alineación<select class="pj-in" data-set="text.align"><option value="left">Izquierda</option><option value="center">Centro</option><option value="right">Derecha</option></select></label>
+          <label class="pj-fld">Posición vertical<select class="pj-in" data-set="text.valign"><option value="top">Arriba</option><option value="center">Centro</option><option value="bottom">Abajo (como subtítulos)</option></select></label>
           <label class="pj-fld">Color<input class="pj-in" type="color" data-set="text.color"></label>
         </div>
         <label class="pj-fld">Tamaño <input type="range" min="50" max="160" data-set="text.size"></label>
