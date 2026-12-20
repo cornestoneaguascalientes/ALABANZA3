@@ -408,3 +408,18 @@ input[type="color"].pj-in { padding: 2px; height: 36px; }
 #pj-sl-dlg .sl-btns button:hover { background: var(--s2, rgba(255,255,255,.08)); }
 #pj-sl-dlg textarea { width: 100%; box-sizing: border-box; resize: vertical; font-size: 14px; line-height: 1.35; }
 @media (max-width: 760px) { #pj-sl-dlg .sl-list { grid-template-columns: 1fr; } }
+
+
+/* Fondo por diapositiva: cuadrito de imagen en cada tarjeta de canción y selector */
+.pj-slide.sb .pj-slide-l { padding-right: 64px; }
+.pj-slide-bg { position: absolute; top: 3px; right: 26px; width: 30px; height: 20px; border-radius: 6px; border: 1px dashed var(--line-2); display: flex; align-items: center; justify-content: center; font-size: 11px; line-height: 1; background: var(--s2) center / cover no-repeat; opacity: .55; cursor: pointer; color: var(--fg); }
+.pj-slide-bg:hover { opacity: 1; }
+.pj-slide-bg.inh { opacity: .65; border-style: solid; }
+.pj-slide-bg.own { opacity: 1; border: 2px solid #3fb950; }
+.pj-slide-bg.own.off { border-color: #ffb224; }
+.pj-bgp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; max-height: 52vh; overflow: auto; margin-top: 8px; }
+.pj-bgp-it { display: flex; flex-direction: column; gap: 4px; padding: 4px; border: 1px solid var(--line-2); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; text-align: left; }
+.pj-bgp-it:hover { background: var(--s2); }
+.pj-bgp-it.on { outline: 2px solid #3fb950; }
+.pj-bgp-img { height: 60px; border-radius: 6px; background: var(--s2) center / cover no-repeat; display: flex; align-items: center; justify-content: center; font-size: 18px; }
+.pj-bgp-n { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
