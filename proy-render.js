@@ -541,7 +541,9 @@
       if (key === logoKey) return;
       logoKey = key;
       const m = set.logoMediaId ? await mediaInfo(set.logoMediaId) : null;
-      logoImg.src = m && m.kind === 'image' ? m.url : 'logo_pagina_2.jpg';
+      const custom = !!(m && m.kind === 'image');
+    logo.classList.toggle('custom', custom);          // imagen propia: ocupa toda la pantalla (completa, sin recortar); el logo por defecto conserva su tamaño
+    logoImg.src = custom ? m.url : 'logo_pagina_2.jpg';
     }
 
     // Sonido: se programa una sola vez por cuenta, cuando faltan ~10 s (solo la salida lo usa: opts.sound)
