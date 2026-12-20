@@ -307,6 +307,47 @@
 
   const pickIs = (q, i, j) => ui.picked && ui.picked.quick === q && ui.picked.item === i && ui.picked.slide === j;
 
+  // ---------- Fondo por diapositiva (imagen distinta para cada parte de la canción) ----------
+  /** Cuadrito de la tarjeta: muestra la imagen que rige en esa diapositiva (verde = marca propia; tenue = viene de una anterior) */
+  function bgBadge(sid, j) {
+    const own = C.slideBgs[sid] && C.slideBgs[sid][j], cur = C.slideBgAt(sid, j);
+    const rec = cur && cur.m ? ui.media.find((x) => x.id === cur.m) : null;
+    const st = rec && rec.thumb ? ` style="background-image:url(${rec.thumb})"` : '';
+    const cls = own ? (own.m ? ' own' : ' own off') : (cur && cur.m ? ' inh' : '');
+    const tip = own ? (own.m ? 'Imagen de esta diapositiva (clic para cambiar)' : 'Fondo normal desde aquí (clic para cambiar)') : (cur && cur.m ? 'Sigue la imagen de una diapositiva anterior (clic para cambiar)' : 'Poner una imagen de fondo desde esta diapositiva');
+    return `<span class="pj-slide-bg${cls}" data-bgj="${j}" role="button" tabindex="0" title="${tip}"${st}>${rec && rec.thumb ? '' : (own && !own.m ? '⛔' : '🖼')}</span>`;
+  }
+
+  function openSlideBgPicker(sid, j) {
+    const quickView = C.mode === 'quick' && !ui.viewService;
+    const item = quickView ? C.quick.items[0] : C.service.items[ui.sel];
+    const sl = item && item.slides[j];
+    if (!sl) return;
+    const own = C.slideBgs[sid] && C.slideBgs[sid][j], cur = C.slideBgAt(sid, j);
+    let dlg = $('pj-bgp-dlg');
+    if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'pj-bgp-dlg'; dlg.className = 'pj-dlg'; document.body.appendChild(dlg); }
+    const media = ui.media;
+    dlg.innerHTML = `<div class="pj-h">Fondo desde la diapositiva ${j + 1} · ${esc(sl.label)}</div>
+      <p class="pj-help">La imagen que elijas se ve en esta diapositiva y en las que siguen, hasta que otra diapositiva tenga su propia imagen.</p>
+      ${media.length ? `<div class="pj-bgp-grid">${media.map((m) => `<button type="button" class="pj-bgp-it${cur && cur.m === m.id ? ' on' : ''}" data-id="${esc(m.id)}" title="${esc(m.name)}">
+          <span class="pj-bgp-img" style="${m.thumb ? 'background-image:url(' + m.thumb + ')' : ''}">${m.kind === 'video' ? '▶' : ''}</span><span class="pj-bgp-n">${esc(m.name)}</span></button>`).join('')}</div>`
+        : '<div class="pj-empty">Aún no hay imágenes. Súbelas en la pestaña Media.</div>'}
+      <div class="pj-row" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="pj-btn sm" data-a="normal">Fondo normal desde aquí</button>
+        ${own ? '<button type="button" class="pj-btn sm" data-a="clear">Quitar la marca de esta diapositiva</button>' : ''}
+        <button type="button" class="pj-btn sm" data-a="close" style="margin-left:auto">Cerrar</button>
+      </div>`;
+    dlg.onclick = (e) => {
+      const it = e.target.closest('.pj-bgp-it'), b = e.target.closest('[data-a]');
+      if (it) { const m = media.find((x) => x.id === it.dataset.id); C.setSlideBg(sid, j, it.dataset.id, m ? m.name : ''); dlg.close(); return; }
+      if (!b) { if (e.target === dlg) dlg.close(); return; }
+      if (b.dataset.a === 'normal') C.setSlideBg(sid, j, '', '');
+      else if (b.dataset.a === 'clear') C.setSlideBg(sid, j, null);
+      dlg.close();
+    };
+    dlg.showModal();
+  }
+
   function renderSlides() {
     const quickView = C.mode === 'quick' && !ui.viewService;
     const item = quickView ? C.quick.items[0] : C.service.items[ui.sel];
@@ -317,11 +358,12 @@
     const box = $('pj-slides');
     if (!item) { box.innerHTML = '<div class="pj-empty">Elige un elemento del orden.</div>'; return; }
     const prevTop = box.scrollTop;
+    const sid = item.type === 'song' && item.meta && item.meta.songId != null ? String(item.meta.songId) : null;   // fondo por diapositiva: solo en canciones
     box.innerHTML = item.slides.map((s, j) => {
       const live = quickView ? (C.mode === 'quick' && C.cursor && C.cursor.slide === j) : (C.mode === 'service' && C.cursor && C.cursor.item === ui.sel && C.cursor.slide === j);
       const body = s.kind === 'bible' ? (s.versions || []).map((v) => v.text).join('\n— — —\n') : (s.kind === 'media' ? (s.mediaKind === 'video' ? '▶ Video' : '🖼 Imagen') : (s.kind === 'countdown' ? '⏱ ' + s.minutes + ' min · ' + esc(s.countdownLabel) : s.text));
-      return `<button type="button" class="pj-slide${live ? ' live' : ''}${pickIs(quickView, quickView ? 0 : ui.sel, j) ? ' picked' : ''}" data-j="${j}" style="--c:${s.color}">
-        <span class="pj-slide-l">${esc(s.label)}${s.part ? ' · ' + esc(s.part) : ''}</span><span class="pj-slide-n">${j + 1}</span>
+      return `<button type="button" class="pj-slide${live ? ' live' : ''}${sid ? ' sb' : ''}${pickIs(quickView, quickView ? 0 : ui.sel, j) ? ' picked' : ''}" data-j="${j}" style="--c:${s.color}">
+        <span class="pj-slide-l">${esc(s.label)}${s.part ? ' · ' + esc(s.part) : ''}</span><span class="pj-slide-n">${j + 1}</span>${sid ? bgBadge(sid, j) : ''}
         <span class="pj-slide-t">${s.kind === 'countdown' || s.kind === 'media' ? body : esc(body)}</span></button>`;
     }).join('');
     fitSlidesBox(box);
@@ -1018,6 +1060,7 @@
       await DB.del('media', id);
       P.Render.forgetMedia(id);
       if (C.settings.bg.mediaId === id) C.setSetting('bg.mediaId', null);
+      C.dropSlideBgMedia(id);
       if (C.settings.logoMediaId === id) C.setSetting('logoMediaId', null);
       ui.media = ui.media.filter((x) => x.id !== id);
     }
@@ -1135,6 +1178,13 @@
 
     // Diapositivas
     $('pj-slides').addEventListener('click', (e) => {
+      const bgb = e.target.closest('.pj-slide-bg');
+      if (bgb) {                                   // cuadrito de imagen: elige el fondo de esa diapositiva (sin proyectarla)
+        const quick = C.mode === 'quick' && !ui.viewService;
+        const it = quick ? C.quick.items[0] : C.service.items[ui.sel];
+        if (it && it.meta && it.meta.songId != null) openSlideBgPicker(String(it.meta.songId), Number(bgb.dataset.bgj));
+        return;
+      }
       const b = e.target.closest('.pj-slide');
       if (!b) return;
       const j = Number(b.dataset.j);
